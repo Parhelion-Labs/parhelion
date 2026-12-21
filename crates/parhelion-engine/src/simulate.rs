@@ -1,6 +1,6 @@
 //! Simulation of an `InvokeHostFunction` operation, the way `simulateTransaction` does it.
 //!
-//! Mirrors stellar-rpc's preflight (v29): recording mode with non-root authorization disabled,
+//! Mirrors stellar-rpc's preflight (v30): recording mode with non-root authorization disabled,
 //! the default resource adjustments, and the store handed to the host as is. Since protocol 23
 //! the host restores archived entries inside the invocation itself and reports them in the
 //! transaction data, so no separate restore preamble is produced here.

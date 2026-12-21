@@ -16,7 +16,7 @@ cargo run -q -p parhelion-cli -- simulate \
 ```
 
 ```
-ledger 65162768 (protocol 29) via https://mainnet.sorobanrpc.com
+ledger 66111104 (protocol 30) via https://mainnet.sorobanrpc.com
 fetched 1 ledger keys from https://mainnet.sorobanrpc.com:
   contract_data CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75 LedgerKeyContractInstance (persistent)
 result: 9223372036854775807
