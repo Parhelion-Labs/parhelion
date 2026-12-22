@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/parhelion-state",
     "crates/parhelion-engine",
+    "crates/parhelion-rpc",
     "crates/parhelion-cli",
     "tests/differential",
 ]
@@ -26,6 +27,7 @@ soroban-env-host-prev = { package = "soroban-env-host", version = "=29.0.2" }
 soroban-simulation-prev = { package = "soroban-simulation", version = "=29.0.2" }
 
 anyhow = "1"
+axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 hex = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
@@ -35,6 +37,7 @@ sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower-http = { version = "0.6", features = ["cors"] }
 wiremock = "0.6"
 
 [workspace.lints.rust]
