@@ -9,16 +9,19 @@
 //! worker and await its answer. The worker handles calls one at a time, in arrival order, which
 //! also gives writes a clear order.
 //!
-//! Each RPC method is a [`Handler`] registered in a [`Methods`] table.
+//! Each RPC method is a [`Handler`] registered in a [`Methods`] table. [`stellar_methods`] is the
+//! table of the Stellar RPC methods the fork answers.
 
 mod jsonrpc;
 mod methods;
 mod server;
+mod stellar;
 mod worker;
 
 pub use jsonrpc::RpcError;
 pub use methods::{params, Handler, Methods};
 pub use server::{shutdown_signal, Server, ServerOptions, DEFAULT_HOST, DEFAULT_PORT};
+pub use stellar::stellar_methods;
 pub use worker::{spawn_fork, Worker, WORKER_THREAD_NAME};
 
 /// Any error, boxed so it can cross threads.

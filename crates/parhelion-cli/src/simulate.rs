@@ -72,6 +72,7 @@ pub async fn run(args: Args) -> Result<ExitCode> {
         rpc_url: rpc_url.clone(),
         pin_ledger: args.pin_ledger,
         cache_dir: args.cache_dir,
+        passphrase: None,
     })
     .await?;
     println!(

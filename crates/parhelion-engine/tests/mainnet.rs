@@ -8,7 +8,8 @@ use std::str::FromStr;
 use parhelion_engine::xdr::{
     AccountId, ContractDataDurability, LedgerKey, LedgerKeyContractData, ScAddress, ScVal,
 };
-use parhelion_engine::{invoke_contract, Fork, ForkOptions};
+use parhelion_engine::{invoke_contract, Fork, ForkOptions, MAINNET_PASSPHRASE};
+use sha2::{Digest, Sha256};
 
 const DEFAULT_MAINNET_RPC_URL: &str = "https://mainnet.sorobanrpc.com";
 
@@ -34,6 +35,7 @@ fn options(pin_ledger: Option<u32>, cache_dir: &Path) -> ForkOptions {
         rpc_url: mainnet_url(),
         pin_ledger,
         cache_dir: cache_dir.to_path_buf(),
+        passphrase: None,
     }
 }
 
@@ -48,13 +50,35 @@ async fn network_config_is_built_from_live_mainnet_entries() {
     assert!(info.protocol_version >= 29, "{}", info.protocol_version);
     assert!(info.sequence_number > 0);
     assert!(info.timestamp > 0);
-    assert_eq!(info.network_id, MAINNET_NETWORK_ID);
+    assert_eq!(fork.passphrase, "Parhelion Fork Network ; mainnet");
+    assert_eq!(
+        info.network_id,
+        <[u8; 32]>::from(Sha256::digest(&fork.passphrase))
+    );
+    assert_ne!(info.network_id, MAINNET_NETWORK_ID);
+    assert_eq!(fork.fork_point.sequence, info.sequence_number);
+    assert_eq!(fork.fork_point.close_time, info.timestamp);
     assert!(info.min_persistent_entry_ttl > 0);
     assert!(info.max_entry_ttl > info.min_persistent_entry_ttl);
     let config = &fork.network_config;
     assert!(config.tx_max_instructions > 0);
     assert!(config.fee_configuration.fee_per_instruction_increment > 0);
     assert!(config.rent_fee_configuration.fee_per_rent_1kb > 0);
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn the_mainnet_passphrase_is_used_only_when_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = ForkOptions {
+        passphrase: Some(MAINNET_PASSPHRASE.into()),
+        ..options(None, dir.path())
+    };
+
+    let fork = Fork::connect(&options).await.unwrap();
+
+    assert_eq!(fork.passphrase, MAINNET_PASSPHRASE);
+    assert_eq!(fork.ledger_info.network_id, MAINNET_NETWORK_ID);
 }
 
 #[tokio::test]

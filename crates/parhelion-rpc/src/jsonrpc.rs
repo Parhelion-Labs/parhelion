@@ -132,8 +132,10 @@ impl Call {
             Some(Value::String(method)) => method,
             _ => return Err(fail("method must be a string")),
         };
+        // Clients send `"params": null` for methods without params, the JavaScript SDK among
+        // them, and Stellar RPC accepts it, so null counts as absent.
         let params = match request.remove("params") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(params @ (Value::Object(_) | Value::Array(_))) => Some(params),
             Some(_) => return Err(fail("params must be an object or an array")),
         };
@@ -203,6 +205,12 @@ mod tests {
         let call = single(r#"{"jsonrpc":"2.0","method":"getHealth"}"#).unwrap();
         assert_eq!(call.id, None);
         assert_eq!(call.params, None);
+    }
+
+    #[test]
+    fn null_params_count_as_absent() {
+        let call = single(r#"{"jsonrpc":"2.0","id":1,"method":"getHealth","params":null}"#);
+        assert_eq!(call.unwrap().params, None);
     }
 
     #[test]
