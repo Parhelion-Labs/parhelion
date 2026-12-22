@@ -7,6 +7,7 @@ mod get_latest_ledger;
 mod get_ledger_entries;
 mod get_network;
 mod get_version_info;
+mod simulate_transaction;
 
 use parhelion_engine::xdr::{Limits, ReadXdr};
 use parhelion_engine::Fork;
@@ -23,7 +24,8 @@ pub fn stellar_methods() -> Methods<Fork> {
         .register("getNetwork", get_network::handle)
         .register("getVersionInfo", get_version_info::handle)
         .register("getLatestLedger", get_latest_ledger::handle)
-        .register("getLedgerEntries", get_ledger_entries::handle);
+        .register("getLedgerEntries", get_ledger_entries::handle)
+        .register("simulateTransaction", simulate_transaction::handle);
     methods
 }
 
@@ -57,7 +59,8 @@ mod tests {
                 "getLatestLedger",
                 "getLedgerEntries",
                 "getNetwork",
-                "getVersionInfo"
+                "getVersionInfo",
+                "simulateTransaction"
             ]
         );
     }

@@ -6,16 +6,19 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use parhelion_engine::xdr::{
-    ContractDataDurability, ContractExecutable, LedgerEntryData, LedgerKey, LedgerKeyContractData,
-    Limits, ReadXdr, ScAddress, ScVal, WriteXdr,
+    AccountId, ContractDataDurability, ContractExecutable, InvokeHostFunctionOp, LedgerEntryData,
+    LedgerKey, LedgerKeyContractData, Limits, Memo, MuxedAccount, Operation, OperationBody,
+    Preconditions, PublicKey, ReadXdr, ScAddress, ScVal, SequenceNumber, Transaction,
+    TransactionEnvelope, TransactionExt, TransactionV1Envelope, VecM, WriteXdr,
 };
-use parhelion_engine::{Fork, ForkOptions, MAINNET_PASSPHRASE};
+use parhelion_engine::{invoke_contract, Fork, ForkOptions, MAINNET_PASSPHRASE};
 use parhelion_rpc::{spawn_fork, stellar_methods, Methods, Server, ServerOptions, DEFAULT_HOST};
 use serde_json::{json, Value};
 
 const DEFAULT_MAINNET_RPC_URL: &str = "https://mainnet.sorobanrpc.com";
 
 const USDC_SAC: &str = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
+const SOURCE: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
 fn mainnet_url() -> String {
     std::env::var("PARHELION_MAINNET_RPC_URL")
@@ -181,4 +184,69 @@ async fn get_ledger_entries_serves_the_usdc_instance_as_mainnet_does() {
 
     let latest = call(&fork, "getLatestLedger").await;
     assert_eq!(ours["latestLedger"], latest["sequence"]);
+}
+
+/// A base64 envelope calling `function` of the USDC contract from `SOURCE`.
+fn usdc_call(function: &str) -> String {
+    let PublicKey::PublicKeyTypeEd25519(source) = AccountId::from_str(SOURCE).unwrap().0;
+    let host_function =
+        invoke_contract(ScAddress::from_str(USDC_SAC).unwrap(), function, vec![]).unwrap();
+    let tx = Transaction {
+        source_account: MuxedAccount::Ed25519(source),
+        fee: 100,
+        seq_num: SequenceNumber(1),
+        cond: Preconditions::None,
+        memo: Memo::None,
+        operations: vec![Operation {
+            source_account: None,
+            body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+                host_function,
+                auth: VecM::default(),
+            }),
+        }]
+        .try_into()
+        .unwrap(),
+        ext: TransactionExt::V0,
+    };
+    TransactionEnvelope::Tx(TransactionV1Envelope {
+        tx,
+        signatures: VecM::default(),
+    })
+    .to_xdr_base64(Limits::none())
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn simulate_transaction_agrees_with_mainnet_on_a_usdc_call() {
+    let fork = serve(stellar_methods()).await;
+    let params = json!({ "transaction": usdc_call("decimals") });
+
+    let ours = call_with(&fork, "simulateTransaction", params.clone()).await;
+    let theirs = call_with(&mainnet_url(), "simulateTransaction", params).await;
+
+    assert!(ours.get("error").is_none(), "{ours}");
+    for field in ["transactionData", "minResourceFee", "results"] {
+        assert_eq!(ours[field], theirs[field], "{field}");
+    }
+    assert_eq!(shape(&ours), shape(&theirs));
+    assert!(ours.get("restorePreamble").is_none());
+    let latest = call(&fork, "getLatestLedger").await;
+    assert_eq!(ours["latestLedger"], latest["sequence"]);
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn a_failing_simulation_is_a_result_with_an_error() {
+    let fork = serve(stellar_methods()).await;
+    let params = json!({ "transaction": usdc_call("no_such_function") });
+
+    let ours = call_with(&fork, "simulateTransaction", params.clone()).await;
+    let theirs = call_with(&mainnet_url(), "simulateTransaction", params).await;
+
+    assert_eq!(ours["error"], theirs["error"]);
+    assert!(ours["error"].as_str().unwrap().starts_with("HostError: "));
+    assert!(!ours["events"].as_array().unwrap().is_empty());
+    assert!(ours.get("results").is_none());
+    assert!(ours["latestLedger"].as_u64().unwrap() > 0);
 }

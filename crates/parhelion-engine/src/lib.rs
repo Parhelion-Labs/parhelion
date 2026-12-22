@@ -8,8 +8,11 @@ pub use fork::{
     fork_passphrase, Fork, ForkOptions, ForkPoint, MAINNET_PASSPHRASE, TESTNET_PASSPHRASE,
 };
 pub use parhelion_state::xdr;
-pub use simulate::{invoke_contract, Simulation};
-pub use soroban_env_host_curr::LedgerInfo;
+pub use simulate::{invoke_contract, AuthMode, SimulateOptions, Simulation};
+pub use soroban_env_host_curr::{HostError, LedgerInfo};
+pub use soroban_simulation_curr::simulation::{
+    InvokeHostFunctionSimulationResult, LedgerEntryDiff,
+};
 
 /// Version of the Soroban host the fork runs contracts with.
 pub const HOST_VERSION: &str = soroban_env_host_curr::VERSION.pkg;
