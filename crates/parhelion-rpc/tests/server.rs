@@ -338,6 +338,7 @@ async fn a_fork_whose_remote_is_unreachable_fails_to_start() {
             rpc_url: "http://127.0.0.1:9".into(),
             pin_ledger: None,
             cache_dir: dir.path().to_path_buf(),
+            passphrase: None,
         },
         Methods::new(),
     )

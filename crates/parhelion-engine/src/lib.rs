@@ -1,11 +1,18 @@
 //! Simulation of Soroban invocations against a Parhelion fork.
 
 pub mod fork;
+pub mod ledger;
 pub mod simulate;
 
-pub use fork::{Fork, ForkOptions};
+pub use fork::{
+    fork_passphrase, Fork, ForkOptions, ForkPoint, MAINNET_PASSPHRASE, TESTNET_PASSPHRASE,
+};
 pub use parhelion_state::xdr;
 pub use simulate::{invoke_contract, Simulation};
+pub use soroban_env_host_curr::LedgerInfo;
+
+/// Version of the Soroban host the fork runs contracts with.
+pub const HOST_VERSION: &str = soroban_env_host_curr::VERSION.pkg;
 
 /// Errors of this crate.
 #[derive(Debug, thiserror::Error)]

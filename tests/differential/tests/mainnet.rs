@@ -41,6 +41,9 @@ async fn fresh_fork(cache_dir: &std::path::Path) -> Fork {
         rpc_url: rpc_url(),
         pin_ledger: None,
         cache_dir: cache_dir.to_path_buf(),
+        // The fork's own passphrase: the comparison with mainnet also shows it changes nothing
+        // in a simulation.
+        passphrase: None,
     })
     .await
     .unwrap()

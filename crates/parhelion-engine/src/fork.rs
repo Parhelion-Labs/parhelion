@@ -21,6 +21,24 @@ use crate::{Error, Result};
 /// Mainnet's base reserve in stroops. It lives in the ledger header, not in any entry.
 const BASE_RESERVE: u32 = 5_000_000;
 
+pub const MAINNET_PASSPHRASE: &str = "Public Global Stellar Network ; September 2015";
+pub const TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
+
+/// The fork's own network passphrase for a remote network with passphrase `remote`.
+///
+/// A transaction's hash, and so its signature, covers the network passphrase. A fork that used
+/// the remote's passphrase would make every transaction signed for it valid on the remote too,
+/// one careless broadcast away from spending real funds. So a fork answers with a passphrase of
+/// its own unless told otherwise. Contract IDs are unaffected: they come from the remote as data.
+pub fn fork_passphrase(remote: &str) -> String {
+    let network = match remote {
+        MAINNET_PASSPHRASE => "mainnet",
+        TESTNET_PASSPHRASE => "testnet",
+        other => other,
+    };
+    format!("Parhelion Fork Network ; {network}")
+}
+
 #[derive(Debug, Clone)]
 pub struct ForkOptions {
     pub rpc_url: String,
@@ -28,6 +46,9 @@ pub struct ForkOptions {
     pub pin_ledger: Option<u32>,
     /// Where pinned ledgers are cached.
     pub cache_dir: PathBuf,
+    /// The fork's network passphrase. `None` uses [`fork_passphrase`] of the remote's, so
+    /// nothing signed for the fork is valid on the remote network.
+    pub passphrase: Option<String>,
 }
 
 pub type Remote = Box<dyn RemoteSource + Send + Sync>;
@@ -35,8 +56,21 @@ pub type Remote = Box<dyn RemoteSource + Send + Sync>;
 pub struct Fork {
     /// Shared with the host, which takes its snapshot source as an `Rc`.
     pub store: Rc<LayeredStore<Remote>>,
+    /// The current ledger. Its `network_id` is the hash of [`passphrase`](Self::passphrase).
     pub ledger_info: LedgerInfo,
     pub network_config: NetworkConfig,
+    /// The network passphrase clients sign with.
+    pub passphrase: String,
+    /// The remote ledger the fork started from, the oldest ledger it serves.
+    pub fork_point: ForkPoint,
+}
+
+/// A ledger the fork knows by sequence number and close time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForkPoint {
+    pub sequence: u32,
+    /// Unix seconds.
+    pub close_time: u64,
 }
 
 impl Fork {
@@ -59,11 +93,15 @@ impl Fork {
         let network_config =
             NetworkConfig::load_from_snapshot(&store).map_err(Error::NetworkConfig)?;
 
+        let passphrase = options
+            .passphrase
+            .clone()
+            .unwrap_or_else(|| fork_passphrase(&header.passphrase));
         let mut ledger_info = LedgerInfo {
             protocol_version: header.protocol_version,
             sequence_number: header.sequence,
             timestamp: header.close_time,
-            network_id: Sha256::digest(header.passphrase.as_bytes()).into(),
+            network_id: Sha256::digest(passphrase.as_bytes()).into(),
             base_reserve: BASE_RESERVE,
             ..Default::default()
         };
@@ -73,6 +111,11 @@ impl Fork {
             store: Rc::new(store),
             ledger_info,
             network_config,
+            passphrase,
+            fork_point: ForkPoint {
+                sequence: header.sequence,
+                close_time: header.close_time,
+            },
         })
     }
 }
@@ -95,6 +138,7 @@ struct LedgerHeader {
     /// Unix seconds.
     close_time: u64,
     protocol_version: u32,
+    /// The remote's passphrase, not the fork's.
     passphrase: String,
 }
 
@@ -130,5 +174,33 @@ impl LedgerHeader {
             serde_json::to_vec_pretty(&header).map_err(io::Error::from)?,
         )?;
         Ok(header)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fork_passphrase_names_the_forked_network() {
+        assert_eq!(
+            fork_passphrase(MAINNET_PASSPHRASE),
+            "Parhelion Fork Network ; mainnet"
+        );
+        assert_eq!(
+            fork_passphrase(TESTNET_PASSPHRASE),
+            "Parhelion Fork Network ; testnet"
+        );
+        assert_eq!(
+            fork_passphrase("Standalone Network ; February 2017"),
+            "Parhelion Fork Network ; Standalone Network ; February 2017"
+        );
+    }
+
+    #[test]
+    fn the_fork_passphrase_never_equals_the_remote_one() {
+        for remote in [MAINNET_PASSPHRASE, TESTNET_PASSPHRASE, "x"] {
+            assert_ne!(fork_passphrase(remote), remote);
+        }
     }
 }
