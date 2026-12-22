@@ -56,6 +56,8 @@ pub struct LayeredStore<R> {
     remote: R,
     /// Keys asked of L2 since the last [`take_fetched`](Self::take_fetched), in order.
     fetched: Mutex<Vec<LedgerKey>>,
+    /// The first fetch failure the host saw since the last [`take_error`](Self::take_error).
+    error: Mutex<Option<FetchError>>,
 }
 
 impl<R: RemoteSource> LayeredStore<R> {
@@ -65,12 +67,17 @@ impl<R: RemoteSource> LayeredStore<R> {
             cache: Default::default(),
             remote,
             fetched: Default::default(),
+            error: Default::default(),
         }
     }
 
     /// Returns and clears the keys fetched from the remote so far.
     pub fn take_fetched(&self) -> Vec<LedgerKey> {
         std::mem::take(&mut *self.fetched.lock().unwrap())
+    }
+
+    pub fn take_error(&self) -> Option<FetchError> {
+        self.error.lock().unwrap().take()
     }
 
     /// Writes `key` locally; `None` deletes it. The remote is never consulted for it again.
@@ -181,9 +188,10 @@ fn wasm_code_key(entry: &LedgerEntry) -> Option<LedgerKey> {
 
 impl<R: RemoteSource> SnapshotSource for LayeredStore<R> {
     fn get(&self, key: &Rc<LedgerKey>) -> Result<Option<EntryWithLiveUntil>, HostError> {
-        let entry = self
-            .lookup(key)
-            .map_err(|_| HostError::from((ScErrorType::Storage, ScErrorCode::InternalError)))?;
+        let entry = self.lookup(key).map_err(|error| {
+            self.error.lock().unwrap().get_or_insert(error);
+            HostError::from((ScErrorType::Storage, ScErrorCode::InternalError))
+        })?;
         Ok(entry.map(|(entry, live_until)| (Rc::new(entry), live_until)))
     }
 }
@@ -516,5 +524,18 @@ mod tests {
         });
 
         assert!(store.entries(&[account_key(1)]).is_err());
+    }
+
+    #[test]
+    fn a_fetch_failure_seen_by_the_host_is_kept_until_taken() {
+        let store = LayeredStore::new(FakeRemote {
+            fail: true,
+            ..Default::default()
+        });
+
+        assert!(store.get(&Rc::new(account_key(1))).is_err());
+
+        assert!(matches!(store.take_error(), Some(FetchError::Stopped)));
+        assert!(store.take_error().is_none());
     }
 }
