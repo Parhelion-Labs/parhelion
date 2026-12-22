@@ -6,7 +6,7 @@
 //! Remote round trips are the main cost, so keys known in advance (a transaction footprint) can
 //! be prefetched in one call, and fetching a contract instance also fetches its Wasm code.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::slice;
 use std::sync::{Mutex, RwLock};
@@ -36,6 +36,12 @@ impl RemoteSource for Fetcher {
 }
 
 impl<R: RemoteSource + ?Sized> RemoteSource for Box<R> {
+    fn fetch(&self, keys: &[LedgerKey]) -> Vec<FetchResult> {
+        (**self).fetch(keys)
+    }
+}
+
+impl<R: RemoteSource + ?Sized> RemoteSource for &R {
     fn fetch(&self, keys: &[LedgerKey]) -> Vec<FetchResult> {
         (**self).fetch(keys)
     }
@@ -88,6 +94,12 @@ impl<R: RemoteSource> LayeredStore<R> {
         self.fetch(&self.unknown(keys))
     }
 
+    /// The value of each of `keys`, in order, fetching the unknown ones in one remote call.
+    pub fn entries(&self, keys: &[LedgerKey]) -> Result<Vec<Option<Entry>>, FetchError> {
+        self.prefetch(keys)?;
+        Ok(keys.iter().map(|key| self.known(key).flatten()).collect())
+    }
+
     fn lookup(&self, key: &LedgerKey) -> Result<Option<Entry>, FetchError> {
         if let Some(entry) = self.known(key) {
             return Ok(entry);
@@ -107,8 +119,10 @@ impl<R: RemoteSource> LayeredStore<R> {
     fn unknown(&self, keys: &[LedgerKey]) -> Vec<LedgerKey> {
         let local = self.local.read().unwrap();
         let cache = self.cache.read().unwrap();
+        let mut seen = HashSet::new();
         keys.iter()
             .filter(|key| !local.contains_key(key) && !cache.contains_key(key))
+            .filter(|key| seen.insert(*key))
             .cloned()
             .collect()
     }
@@ -444,5 +458,63 @@ mod tests {
         store.lookup(&instance_key(1)).unwrap();
 
         assert_eq!(calls(&store), 1);
+    }
+
+    #[test]
+    fn entries_fetches_every_unknown_key_in_one_call_and_keeps_the_order() {
+        let store = LayeredStore::new(FakeRemote::with([(account_key(2), account(2, 5))]));
+        store.write_local(account_key(3), Some((account(3, 9), None)));
+
+        let entries = store
+            .entries(&[
+                account_key(2),
+                account_key(3),
+                account_key(4),
+                account_key(1),
+            ])
+            .unwrap();
+
+        assert_eq!(
+            entries,
+            [
+                Some((account(2, 5), None)),
+                Some((account(3, 9), None)),
+                None,
+                Some((account(1, 7), None)),
+            ]
+        );
+        assert_eq!(
+            requests(&store),
+            [vec![account_key(2), account_key(4), account_key(1)]]
+        );
+    }
+
+    #[test]
+    fn entries_asks_the_remote_for_a_repeated_key_once() {
+        let store = LayeredStore::new(FakeRemote::default());
+
+        let entries = store.entries(&[account_key(1), account_key(1)]).unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(requests(&store), [vec![account_key(1)]]);
+    }
+
+    #[test]
+    fn entries_hides_a_local_deletion_without_asking_the_remote() {
+        let store = LayeredStore::new(FakeRemote::default());
+        store.write_local(account_key(1), None);
+
+        assert_eq!(store.entries(&[account_key(1)]).unwrap(), [None]);
+        assert_eq!(calls(&store), 0);
+    }
+
+    #[test]
+    fn entries_fails_when_the_remote_fails() {
+        let store = LayeredStore::new(FakeRemote {
+            fail: true,
+            ..Default::default()
+        });
+
+        assert!(store.entries(&[account_key(1)]).is_err());
     }
 }

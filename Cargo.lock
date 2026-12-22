@@ -1715,8 +1715,10 @@ name = "parhelion-rpc"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "hex",
  "parhelion-engine",
+ "parhelion-state",
  "reqwest",
  "serde",
  "serde_json",

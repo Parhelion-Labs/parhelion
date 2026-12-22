@@ -28,6 +28,7 @@ soroban-simulation-prev = { package = "soroban-simulation", version = "=29.0.2" 
 
 anyhow = "1"
 axum = "0.8"
+base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
 hex = "0.4"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
