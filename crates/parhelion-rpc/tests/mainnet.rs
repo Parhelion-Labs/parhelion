@@ -3,12 +3,19 @@
 //! `PARHELION_MAINNET_RPC_URL`.
 
 use std::collections::BTreeMap;
+use std::str::FromStr;
 
+use parhelion_engine::xdr::{
+    ContractDataDurability, ContractExecutable, LedgerEntryData, LedgerKey, LedgerKeyContractData,
+    Limits, ReadXdr, ScAddress, ScVal, WriteXdr,
+};
 use parhelion_engine::{Fork, ForkOptions, MAINNET_PASSPHRASE};
 use parhelion_rpc::{spawn_fork, stellar_methods, Methods, Server, ServerOptions, DEFAULT_HOST};
 use serde_json::{json, Value};
 
 const DEFAULT_MAINNET_RPC_URL: &str = "https://mainnet.sorobanrpc.com";
+
+const USDC_SAC: &str = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
 
 fn mainnet_url() -> String {
     std::env::var("PARHELION_MAINNET_RPC_URL")
@@ -41,9 +48,13 @@ async fn serve(methods: Methods<Fork>) -> String {
 
 /// The `result` of `method` called with no params at `url`.
 async fn call(url: &str, method: &str) -> Value {
+    call_with(url, method, Value::Null).await
+}
+
+async fn call_with(url: &str, method: &str, params: Value) -> Value {
     let body: Value = reqwest::Client::new()
         .post(url)
-        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method}))
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
         .send()
         .await
         .unwrap()
@@ -129,4 +140,45 @@ async fn the_fork_reports_its_own_passphrase_and_its_own_ledger() {
         .as_str()
         .unwrap()
         .starts_with("parhelion "));
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn get_ledger_entries_serves_the_usdc_instance_as_mainnet_does() {
+    let fork = serve(stellar_methods()).await;
+    let instance = LedgerKey::ContractData(LedgerKeyContractData {
+        contract: ScAddress::from_str(USDC_SAC).unwrap(),
+        key: ScVal::LedgerKeyContractInstance,
+        durability: ContractDataDurability::Persistent,
+    });
+    let instance = instance.to_xdr_base64(Limits::none()).unwrap();
+    // The same contract's instance under a temporary durability does not exist.
+    let missing = LedgerKey::ContractData(LedgerKeyContractData {
+        contract: ScAddress::from_str(USDC_SAC).unwrap(),
+        key: ScVal::LedgerKeyContractInstance,
+        durability: ContractDataDurability::Temporary,
+    });
+    let missing = missing.to_xdr_base64(Limits::none()).unwrap();
+    let params = json!({ "keys": [missing, instance] });
+
+    let ours = call_with(&fork, "getLedgerEntries", params.clone()).await;
+    let theirs = call_with(&mainnet_url(), "getLedgerEntries", params).await;
+
+    assert_eq!(ours["entries"], theirs["entries"]);
+    assert_eq!(ours["entries"].as_array().unwrap().len(), 1);
+    let entry = &ours["entries"][0];
+    assert_eq!(entry["key"], instance);
+    let data =
+        LedgerEntryData::from_xdr_base64(entry["xdr"].as_str().unwrap(), Limits::none()).unwrap();
+    let LedgerEntryData::ContractData(data) = data else {
+        panic!("expected contract data, got {data:?}");
+    };
+    let ScVal::ContractInstance(instance) = data.val else {
+        panic!("expected a contract instance, got {:?}", data.val);
+    };
+    assert_eq!(instance.executable, ContractExecutable::StellarAsset);
+    assert!(entry["liveUntilLedgerSeq"].as_u64().unwrap() > 0);
+
+    let latest = call(&fork, "getLatestLedger").await;
+    assert_eq!(ours["latestLedger"], latest["sequence"]);
 }
