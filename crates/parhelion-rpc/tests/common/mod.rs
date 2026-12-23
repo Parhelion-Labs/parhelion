@@ -5,7 +5,10 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use parhelion_engine::xdr::{
     AccountId, ContractDataDurability, ExtendFootprintTtlOp, ExtensionPoint, InvokeHostFunctionOp,
@@ -18,6 +21,7 @@ use parhelion_engine::xdr::{
 use parhelion_engine::{invoke_contract, Fork, ForkOptions};
 use parhelion_rpc::{spawn_fork, stellar_methods, Methods, Server, ServerOptions, DEFAULT_HOST};
 use serde_json::{json, Value};
+use tempfile::TempDir;
 
 pub const DEFAULT_MAINNET_RPC_URL: &str = "https://mainnet.sorobanrpc.com";
 
@@ -25,6 +29,45 @@ pub const USDC_SAC: &str = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJ
 pub const USDC_ISSUER: &str = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
 /// An account no one holds the key of; simulation does not need the source to exist.
 pub const SOURCE: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+/// Nothing listens there, so a key missing from the fixture fails loudly.
+const UNREACHABLE: &str = "http://127.0.0.1:9";
+
+pub fn fixture_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mainnet")
+}
+
+/// The recorded ledger: the fixture holds one directory, named by its sequence number.
+pub fn fixture_ledger() -> u32 {
+    let mut ledgers = fs::read_dir(fixture_dir())
+        .expect("a recorded fixture")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().parse::<u32>());
+    let ledger = ledgers.next().expect("one recorded ledger").unwrap();
+    assert!(ledgers.next().is_none(), "more than one recorded ledger");
+    ledger
+}
+
+/// A server on the recorded ledger, with no remote to reach. The fixture is copied so that no
+/// test writes to it.
+pub async fn offline(block_time: Option<Duration>) -> (TempDir, String) {
+    let ledger = fixture_ledger();
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join(ledger.to_string());
+    fs::create_dir(&copy).unwrap();
+    for file in fs::read_dir(fixture_dir().join(ledger.to_string())).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), copy.join(file.file_name())).unwrap();
+    }
+    let url = serve(ForkOptions {
+        rpc_url: UNREACHABLE.into(),
+        pin_ledger: Some(ledger),
+        cache_dir: dir.path().to_path_buf(),
+        passphrase: None,
+        block_time,
+    })
+    .await;
+    (dir, url)
+}
 
 pub fn mainnet_url() -> String {
     std::env::var("PARHELION_MAINNET_RPC_URL")

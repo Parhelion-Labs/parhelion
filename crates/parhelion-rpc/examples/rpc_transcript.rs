@@ -300,6 +300,7 @@ async fn main() -> ExitCode {
         pin_ledger: None,
         cache_dir: std::env::temp_dir(),
         passphrase: None,
+        block_time: None,
     })
     .await;
     let ledger = common::call(&fork, "getLatestLedger").await["sequence"].clone();

@@ -130,7 +130,7 @@ pub async fn compare(
 
     Ok(Comparison {
         case: case.name,
-        parhelion_ledger: fork.ledger_info.sequence_number,
+        parhelion_ledger: fork.clock.now().sequence,
         mainnet_ledger: theirs.latest_ledger,
         mismatches,
     })

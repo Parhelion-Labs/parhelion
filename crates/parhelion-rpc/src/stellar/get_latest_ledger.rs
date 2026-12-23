@@ -47,7 +47,7 @@ fn latest_ledger(current: &LedgerInfo) -> Result<LatestLedger, parhelion_engine:
 
 pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, RpcError> {
     super::no_params(params)?;
-    let latest = latest_ledger(&fork.ledger_info).map_err(RpcError::internal)?;
+    let latest = latest_ledger(&fork.ledger_info()).map_err(RpcError::internal)?;
     to_result(latest)
 }
 

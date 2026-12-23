@@ -283,7 +283,7 @@ fn simulate(fork: &Fork, request: Request) -> Result<Response, String> {
     let error = |error| match error {
         Error::Fetch(error) => format!(
             "could not read the ledger state at ledger {}: {error}",
-            fork.ledger_info.sequence_number
+            fork.clock.now().sequence
         ),
         Error::Simulation(error) => format!("{error:#}"),
         other => other.to_string(),
@@ -408,7 +408,7 @@ pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, Rp
         ..Default::default()
     });
     // Stellar RPC sends 0 when it fails before reading the ledger; the fork always knows it.
-    response.latest_ledger = fork.ledger_info.sequence_number;
+    response.latest_ledger = fork.clock.now().sequence;
     to_result(response)
 }
 

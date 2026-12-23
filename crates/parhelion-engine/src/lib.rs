@@ -1,9 +1,13 @@
 //! Simulation of Soroban invocations against a Parhelion fork.
 
+pub mod clock;
 pub mod fork;
 pub mod ledger;
 pub mod simulate;
+#[cfg(test)]
+mod test_fork;
 
+pub use clock::{ClockError, Ledger, LedgerClock};
 pub use fork::{
     fork_passphrase, Fork, ForkOptions, ForkPoint, MAINNET_PASSPHRASE, TESTNET_PASSPHRASE,
 };
@@ -27,6 +31,8 @@ pub enum Error {
     /// The fetcher thread or the cache directory could not be set up.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Clock(#[from] ClockError),
     #[error("XDR error: {0}")]
     Xdr(#[from] xdr::Error),
     /// The network's `ConfigSetting` entries are missing or inconsistent.

@@ -339,6 +339,7 @@ async fn a_fork_whose_remote_is_unreachable_fails_to_start() {
             pin_ledger: None,
             cache_dir: dir.path().to_path_buf(),
             passphrase: None,
+            block_time: None,
         },
         Methods::new(),
     )

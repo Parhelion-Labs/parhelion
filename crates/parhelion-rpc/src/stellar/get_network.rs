@@ -25,7 +25,7 @@ pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, Rp
     super::no_params(params)?;
     to_result(Network {
         passphrase: &fork.passphrase,
-        protocol_version: fork.ledger_info.protocol_version,
+        protocol_version: fork.ledger_info().protocol_version,
     })
 }
 

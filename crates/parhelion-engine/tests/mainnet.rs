@@ -36,6 +36,7 @@ fn options(pin_ledger: Option<u32>, cache_dir: &Path) -> ForkOptions {
         pin_ledger,
         cache_dir: cache_dir.to_path_buf(),
         passphrase: None,
+        block_time: None,
     }
 }
 
@@ -46,7 +47,7 @@ async fn network_config_is_built_from_live_mainnet_entries() {
 
     let fork = Fork::connect(&options(None, dir.path())).await.unwrap();
 
-    let info = &fork.ledger_info;
+    let info = fork.ledger_info();
     assert!(info.protocol_version >= 29, "{}", info.protocol_version);
     assert!(info.sequence_number > 0);
     assert!(info.timestamp > 0);
@@ -78,7 +79,7 @@ async fn the_mainnet_passphrase_is_used_only_when_asked_for() {
     let fork = Fork::connect(&options).await.unwrap();
 
     assert_eq!(fork.passphrase, MAINNET_PASSPHRASE);
-    assert_eq!(fork.ledger_info.network_id, MAINNET_NETWORK_ID);
+    assert_eq!(fork.ledger_info().network_id, MAINNET_NETWORK_ID);
 }
 
 #[tokio::test]
@@ -86,7 +87,7 @@ async fn the_mainnet_passphrase_is_used_only_when_asked_for() {
 async fn a_pinned_fork_needs_no_network_on_the_second_run() {
     let dir = tempfile::tempdir().unwrap();
     let first = Fork::connect(&options(Some(1), dir.path())).await.unwrap();
-    assert_eq!(first.ledger_info.sequence_number, 1);
+    assert_eq!(first.ledger_info().sequence_number, 1);
 
     let offline = ForkOptions {
         rpc_url: "http://127.0.0.1:9".into(),
@@ -94,7 +95,7 @@ async fn a_pinned_fork_needs_no_network_on_the_second_run() {
     };
     let second = Fork::connect(&offline).await.unwrap();
 
-    assert_eq!(second.ledger_info, first.ledger_info);
+    assert_eq!(second.ledger_info(), first.ledger_info());
     assert_eq!(second.network_config, first.network_config);
 }
 
