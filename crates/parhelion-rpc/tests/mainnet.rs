@@ -6,10 +6,12 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use parhelion_engine::xdr::{
-    AccountId, ContractDataDurability, ContractExecutable, InvokeHostFunctionOp, LedgerEntryData,
-    LedgerKey, LedgerKeyContractData, Limits, Memo, MuxedAccount, Operation, OperationBody,
-    Preconditions, PublicKey, ReadXdr, ScAddress, ScVal, SequenceNumber, Transaction,
-    TransactionEnvelope, TransactionExt, TransactionV1Envelope, VecM, WriteXdr,
+    AccountId, ContractDataDurability, ContractExecutable, ExtendFootprintTtlOp, ExtensionPoint,
+    InvokeHostFunctionOp, LedgerEntryData, LedgerFootprint, LedgerKey, LedgerKeyContractData,
+    Limits, Memo, MuxedAccount, Operation, OperationBody, Preconditions, PublicKey, ReadXdr,
+    RestoreFootprintOp, ScAddress, ScVal, SequenceNumber, SorobanResources, SorobanTransactionData,
+    SorobanTransactionDataExt, Transaction, TransactionEnvelope, TransactionExt,
+    TransactionV1Envelope, VecM, WriteXdr,
 };
 use parhelion_engine::{invoke_contract, Fork, ForkOptions, MAINNET_PASSPHRASE};
 use parhelion_rpc::{spawn_fork, stellar_methods, Methods, Server, ServerOptions, DEFAULT_HOST};
@@ -149,12 +151,7 @@ async fn the_fork_reports_its_own_passphrase_and_its_own_ledger() {
 #[ignore = "needs network access to a mainnet RPC"]
 async fn get_ledger_entries_serves_the_usdc_instance_as_mainnet_does() {
     let fork = serve(stellar_methods()).await;
-    let instance = LedgerKey::ContractData(LedgerKeyContractData {
-        contract: ScAddress::from_str(USDC_SAC).unwrap(),
-        key: ScVal::LedgerKeyContractInstance,
-        durability: ContractDataDurability::Persistent,
-    });
-    let instance = instance.to_xdr_base64(Limits::none()).unwrap();
+    let instance = usdc_instance().to_xdr_base64(Limits::none()).unwrap();
     // The same contract's instance under a temporary durability does not exist.
     let missing = LedgerKey::ContractData(LedgerKeyContractData {
         contract: ScAddress::from_str(USDC_SAC).unwrap(),
@@ -186,11 +183,49 @@ async fn get_ledger_entries_serves_the_usdc_instance_as_mainnet_does() {
     assert_eq!(ours["latestLedger"], latest["sequence"]);
 }
 
+fn usdc_instance() -> LedgerKey {
+    LedgerKey::ContractData(LedgerKeyContractData {
+        contract: ScAddress::from_str(USDC_SAC).unwrap(),
+        key: ScVal::LedgerKeyContractInstance,
+        durability: ContractDataDurability::Persistent,
+    })
+}
+
 /// A base64 envelope calling `function` of the USDC contract from `SOURCE`.
 fn usdc_call(function: &str) -> String {
-    let PublicKey::PublicKeyTypeEd25519(source) = AccountId::from_str(SOURCE).unwrap().0;
     let host_function =
         invoke_contract(ScAddress::from_str(USDC_SAC).unwrap(), function, vec![]).unwrap();
+    let body = OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+        host_function,
+        auth: VecM::default(),
+    });
+    envelope(body, TransactionExt::V0)
+}
+
+/// A base64 envelope with `body` and a footprint of `read_only` and `read_write`.
+fn ttl_operation(
+    body: OperationBody,
+    read_only: Vec<LedgerKey>,
+    read_write: Vec<LedgerKey>,
+) -> String {
+    let data = SorobanTransactionData {
+        ext: SorobanTransactionDataExt::V0,
+        resources: SorobanResources {
+            footprint: LedgerFootprint {
+                read_only: read_only.try_into().unwrap(),
+                read_write: read_write.try_into().unwrap(),
+            },
+            instructions: 0,
+            disk_read_bytes: 0,
+            write_bytes: 0,
+        },
+        resource_fee: 0,
+    };
+    envelope(body, TransactionExt::V1(data))
+}
+
+fn envelope(body: OperationBody, ext: TransactionExt) -> String {
+    let PublicKey::PublicKeyTypeEd25519(source) = AccountId::from_str(SOURCE).unwrap().0;
     let tx = Transaction {
         source_account: MuxedAccount::Ed25519(source),
         fee: 100,
@@ -199,14 +234,11 @@ fn usdc_call(function: &str) -> String {
         memo: Memo::None,
         operations: vec![Operation {
             source_account: None,
-            body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
-                host_function,
-                auth: VecM::default(),
-            }),
+            body,
         }]
         .try_into()
         .unwrap(),
-        ext: TransactionExt::V0,
+        ext,
     };
     TransactionEnvelope::Tx(TransactionV1Envelope {
         tx,
@@ -249,4 +281,66 @@ async fn a_failing_simulation_is_a_result_with_an_error() {
     assert!(!ours["events"].as_array().unwrap().is_empty());
     assert!(ours.get("results").is_none());
     assert!(ours["latestLedger"].as_u64().unwrap() > 0);
+}
+
+fn extend(extend_to: u32) -> OperationBody {
+    OperationBody::ExtendFootprintTtl(ExtendFootprintTtlOp {
+        ext: ExtensionPoint::V0,
+        extend_to,
+    })
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn extending_the_usdc_instance_agrees_with_mainnet() {
+    let fork = serve(stellar_methods()).await;
+    let instance = usdc_instance().to_xdr_base64(Limits::none()).unwrap();
+    let entries = call_with(&fork, "getLedgerEntries", json!({ "keys": [instance] })).await;
+    let ledger = entries["latestLedger"].as_u64().unwrap() as u32;
+    let live_until = entries["entries"][0]["liveUntilLedgerSeq"]
+        .as_u64()
+        .unwrap() as u32;
+    // Past the current TTL, or the simulation leaves the entry out.
+    let extend_to = live_until - ledger + 10_000;
+    let params = |extend_to| json!({ "transaction": ttl_operation(extend(extend_to), vec![usdc_instance()], vec![]) });
+
+    let theirs = call_with(&mainnet_url(), "simulateTransaction", params(extend_to)).await;
+    // The rent depends on the ledger the entry is extended to, and mainnet may have moved on.
+    let ahead = theirs["latestLedger"].as_u64().unwrap() as u32 - ledger;
+    let ours = call_with(&fork, "simulateTransaction", params(extend_to + ahead)).await;
+
+    assert!(ours.get("error").is_none(), "{ours}");
+    for field in ["transactionData", "minResourceFee"] {
+        assert_eq!(ours[field], theirs[field], "{field}");
+    }
+    assert_eq!(shape(&ours), shape(&theirs));
+    assert!(ours.get("restorePreamble").is_none());
+    let data = SorobanTransactionData::from_xdr_base64(
+        ours["transactionData"].as_str().unwrap(),
+        Limits::none(),
+    )
+    .unwrap();
+    assert_eq!(
+        data.resources.footprint.read_only.to_vec(),
+        vec![usdc_instance()]
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn restoring_a_live_entry_agrees_with_mainnet() {
+    let fork = serve(stellar_methods()).await;
+    let restore = OperationBody::RestoreFootprint(RestoreFootprintOp {
+        ext: ExtensionPoint::V0,
+    });
+    let params = json!({ "transaction": ttl_operation(restore, vec![], vec![usdc_instance()]) });
+
+    let ours = call_with(&fork, "simulateTransaction", params.clone()).await;
+    let theirs = call_with(&mainnet_url(), "simulateTransaction", params).await;
+
+    assert!(ours.get("error").is_none(), "{ours}");
+    for field in ["transactionData", "minResourceFee"] {
+        assert_eq!(ours[field], theirs[field], "{field}");
+    }
+    assert_eq!(shape(&ours), shape(&theirs));
 }

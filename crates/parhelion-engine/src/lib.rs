@@ -8,7 +8,7 @@ pub use fork::{
     fork_passphrase, Fork, ForkOptions, ForkPoint, MAINNET_PASSPHRASE, TESTNET_PASSPHRASE,
 };
 pub use parhelion_state::xdr;
-pub use simulate::{invoke_contract, AuthMode, SimulateOptions, Simulation};
+pub use simulate::{invoke_contract, AuthMode, ExtendTtlSimulation, SimulateOptions, Simulation};
 pub use soroban_env_host_curr::{HostError, LedgerInfo};
 pub use soroban_simulation_curr::simulation::{
     InvokeHostFunctionSimulationResult, LedgerEntryDiff,
