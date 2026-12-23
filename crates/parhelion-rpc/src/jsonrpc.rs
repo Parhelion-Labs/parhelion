@@ -41,16 +41,31 @@ impl RpcError {
         Self::new(INVALID_REQUEST, format!("invalid request: {detail}"))
     }
 
+    // Method-level errors are worded as Stellar RPC words them: a fixed message with the details
+    // in `data` when the request cannot be decoded, the method's own message otherwise.
+
     pub fn method_not_found(method: &str) -> Self {
-        Self::new(METHOD_NOT_FOUND, format!("method not found: {method}"))
+        Self::with_data(METHOD_NOT_FOUND, "method not found", method)
     }
 
-    pub fn invalid_params(detail: impl std::fmt::Display) -> Self {
-        Self::new(INVALID_PARAMS, format!("invalid params: {detail}"))
+    /// `params` that do not decode into what the method takes.
+    pub fn undecodable_params(detail: impl std::fmt::Display) -> Self {
+        Self::with_data(INVALID_PARAMS, "invalid parameters", detail.to_string())
     }
 
-    pub fn internal(detail: impl std::fmt::Display) -> Self {
-        Self::new(INTERNAL_ERROR, format!("internal error: {detail}"))
+    pub fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new(INVALID_PARAMS, message)
+    }
+
+    pub fn internal(message: impl std::fmt::Display) -> Self {
+        Self::new(INTERNAL_ERROR, message.to_string())
+    }
+
+    fn with_data(code: i64, message: &str, data: impl Into<String>) -> Self {
+        Self {
+            data: Some(Value::String(data.into())),
+            ..Self::new(code, message)
+        }
     }
 }
 
@@ -295,7 +310,7 @@ mod tests {
             json!({
                 "jsonrpc": "2.0",
                 "id": "a",
-                "error": {"code": METHOD_NOT_FOUND, "message": "method not found: x"},
+                "error": {"code": METHOD_NOT_FOUND, "message": "method not found", "data": "x"},
             })
         );
     }

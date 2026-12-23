@@ -11,7 +11,7 @@ mod simulate_transaction;
 
 use parhelion_engine::xdr::{Limits, ReadXdr};
 use parhelion_engine::Fork;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Methods, RpcError};
@@ -41,6 +41,14 @@ fn decode_xdr<T: ReadXdr>(base64: &str) -> Result<T, parhelion_engine::xdr::Erro
     T::from_xdr_base64(base64, limits)
 }
 
+/// Checks the params of a method that takes none: unknown names are ignored, positional params
+/// are refused, as on Stellar RPC.
+fn no_params(params: Option<Value>) -> Result<(), RpcError> {
+    #[derive(Deserialize)]
+    struct NoParams {}
+    crate::params::<NoParams>(params).map(|_| ())
+}
+
 /// A method's result as JSON.
 fn to_result(value: impl Serialize) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(RpcError::internal)
@@ -48,7 +56,16 @@ fn to_result(value: impl Serialize) -> Result<Value, RpcError> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_method_without_params_ignores_names_and_refuses_positions() {
+        assert!(no_params(None).is_ok());
+        assert!(no_params(Some(json!({"unknown": 1}))).is_ok());
+        assert_eq!(no_params(Some(json!([]))).unwrap_err().code, -32602);
+    }
 
     #[test]
     fn registers_the_read_methods() {

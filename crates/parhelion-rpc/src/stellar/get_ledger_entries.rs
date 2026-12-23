@@ -17,6 +17,7 @@ pub const MAX_KEYS: usize = 200;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Params {
+    #[serde(default)]
     keys: Vec<String>,
     #[serde(default)]
     xdr_format: Option<String>,
@@ -58,6 +59,9 @@ fn get_ledger_entries<R: RemoteSource>(
                 "expected 'base64' or 'json' for optional 'xdrFormat', got {other}"
             )))
         }
+    }
+    if params.keys.is_empty() {
+        return Err(RpcError::invalid_params("no keys specified in request"));
     }
     if params.keys.len() > MAX_KEYS {
         return Err(RpcError::invalid_params(format!(
@@ -379,10 +383,13 @@ mod tests {
     }
 
     #[test]
-    fn no_keys_give_no_entries_and_no_remote_call() {
+    fn no_keys_are_refused_without_a_remote_call() {
         let remote = remote([]);
-        let result = call(&LayeredStore::new(&remote), json!({"keys": []})).unwrap();
-        assert!(result.entries.is_empty());
+        for params in [json!({"keys": []}), json!({})] {
+            let error = call(&LayeredStore::new(&remote), params).unwrap_err();
+            assert_eq!(error.code, INVALID_PARAMS);
+            assert_eq!(error.message, "no keys specified in request");
+        }
         assert_eq!(calls(&remote), 0);
     }
 
@@ -471,19 +478,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_keys_param_is_invalid() {
-        let remote = remote([]);
-        let error = call(&LayeredStore::new(&remote), json!({})).unwrap_err();
-        assert_eq!(error.code, INVALID_PARAMS);
-    }
-
-    #[test]
     fn xdr_format_base64_is_accepted_and_json_is_refused() {
         let remote = remote([]);
         let store = LayeredStore::new(&remote);
-        assert!(call(&store, json!({"keys": [], "xdrFormat": "base64"})).is_ok());
+        let key = account_key(1).to_xdr_base64(Limits::none()).unwrap();
+        assert!(call(&store, json!({"keys": [key], "xdrFormat": "base64"})).is_ok());
         for format in ["json", "yaml"] {
-            let error = call(&store, json!({"keys": [], "xdrFormat": format})).unwrap_err();
+            let error = call(&store, json!({"keys": [key], "xdrFormat": format})).unwrap_err();
             assert_eq!(error.code, INVALID_PARAMS, "{format}");
         }
     }
