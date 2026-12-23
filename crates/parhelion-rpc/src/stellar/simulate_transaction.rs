@@ -1,12 +1,13 @@
-//! `simulateTransaction` for `InvokeHostFunction`. Checks, their order and error messages follow
-//! Stellar RPC v30. A failed simulation is a result with `error`, never a JSON-RPC error.
+//! `simulateTransaction` for `InvokeHostFunction`, `ExtendFootprintTtl` and `RestoreFootprint`.
+//! Checks, their order and error messages follow Stellar RPC v30. A failed simulation is a result
+//! with `error`, never a JSON-RPC error.
 //!
 //! Spec: <https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/simulateTransaction>
 
 use parhelion_engine::xdr::{
-    AccountId, FeeBumpTransactionInnerTx, InvokeHostFunctionOp, LedgerFootprint, Limits, Memo,
-    Operation, OperationBody, OperationType, PublicKey, TransactionEnvelope, TransactionExt,
-    WriteXdr,
+    AccountId, FeeBumpTransactionInnerTx, InvokeHostFunctionOp, LedgerFootprint, LedgerKey, Limits,
+    Memo, Operation, OperationBody, OperationType, PublicKey, SorobanTransactionData,
+    TransactionEnvelope, TransactionExt, WriteXdr,
 };
 use parhelion_engine::{
     AuthMode, Error, Fork, InvokeHostFunctionSimulationResult, LedgerEntryDiff, SimulateOptions,
@@ -49,14 +50,25 @@ struct Response {
     /// Diagnostic events.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     events: Vec<String>,
-    /// A string, as on Stellar RPC; left out when zero.
     #[serde(skip_serializing_if = "Option::is_none")]
     min_resource_fee: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     results: Vec<HostFunctionResult>,
+    /// Only for `ExtendFootprintTtl` over an archived key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restore_preamble: Option<RestorePreamble>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     state_changes: Vec<StateChange>,
     latest_ledger: u32,
+}
+
+/// The `RestoreFootprint` to submit before the transaction.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestorePreamble {
+    transaction_data: String,
+    /// Always present, unlike the response's own.
+    min_resource_fee: String,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -76,7 +88,21 @@ struct StateChange {
 }
 
 #[derive(Debug, PartialEq)]
-struct Request {
+enum Request {
+    Invoke(Box<Invocation>),
+    /// The footprint's read-only keys.
+    ExtendTtl {
+        keys: Vec<LedgerKey>,
+        extend_to: u32,
+    },
+    /// The footprint's read-write keys.
+    Restore {
+        keys: Vec<LedgerKey>,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+struct Invocation {
     op: InvokeHostFunctionOp,
     source: AccountId,
     footprint: Option<LedgerFootprint>,
@@ -147,19 +173,25 @@ fn read_request(params: Params) -> Result<Request, String> {
         .map_or(envelope.source, |source| source.account_id());
     let auth_mode = auth_mode(&op.body, params.auth_mode.as_deref())?;
 
+    let needs_data = || {
+        "To perform a SimulateTransaction for ExtendFootprintTtl or RestoreFootprint \
+                operations, SorobanTransactionData must be provided"
+            .to_owned()
+    };
     let op = match op.body {
         OperationBody::InvokeHostFunction(op) => op,
-        OperationBody::ExtendFootprintTtl(_) | OperationBody::RestoreFootprint(_) => {
-            if envelope.footprint.is_none() {
-                return Err(
-                    "To perform a SimulateTransaction for ExtendFootprintTtl or \
-                            RestoreFootprint operations, SorobanTransactionData must be provided"
-                        .into(),
-                );
-            }
-            return Err(
-                "simulating ExtendFootprintTtl and RestoreFootprint is not supported yet".into(),
-            );
+        OperationBody::ExtendFootprintTtl(extend) => {
+            let footprint = envelope.footprint.ok_or_else(needs_data)?;
+            return Ok(Request::ExtendTtl {
+                keys: footprint.read_only.into(),
+                extend_to: extend.extend_to,
+            });
+        }
+        OperationBody::RestoreFootprint(_) => {
+            let footprint = envelope.footprint.ok_or_else(needs_data)?;
+            return Ok(Request::Restore {
+                keys: footprint.read_write.into(),
+            });
         }
         other => {
             return Err(format!(
@@ -173,7 +205,7 @@ fn read_request(params: Params) -> Result<Request, String> {
         Mode::Record => AuthMode::Record,
         Mode::RecordAllowNonroot => AuthMode::RecordAllowNonroot,
     };
-    Ok(Request {
+    Ok(Request::Invoke(Box::new(Invocation {
         op,
         source,
         footprint: envelope.footprint,
@@ -184,7 +216,7 @@ fn read_request(params: Params) -> Result<Request, String> {
                 .map_or(0, |config| config.instruction_leeway),
             use_upgraded_auth: params.use_upgraded_auth,
         },
-    })
+    })))
 }
 
 #[derive(Debug, PartialEq)]
@@ -248,21 +280,68 @@ fn go_name(kind: OperationType) -> String {
 }
 
 fn simulate(fork: &Fork, request: Request) -> Result<Response, String> {
-    // Saves the host one remote call per key when the client already knows the footprint.
-    if let Some(footprint) = &request.footprint {
-        let _ = fork.store.prefetch_footprint(footprint);
-    }
-    let simulation = fork
-        .simulate_with(request.op.host_function, &request.source, &request.options)
-        .map_err(|error| match error {
-            Error::Fetch(error) => format!(
-                "could not read the ledger state at ledger {}: {error}",
-                fork.ledger_info.sequence_number
-            ),
-            Error::Simulation(error) => format!("{error:#}"),
-            other => other.to_string(),
-        })?;
-    response(&simulation.result).map_err(|error| error.to_string())
+    let error = |error| match error {
+        Error::Fetch(error) => format!(
+            "could not read the ledger state at ledger {}: {error}",
+            fork.ledger_info.sequence_number
+        ),
+        Error::Simulation(error) => format!("{error:#}"),
+        other => other.to_string(),
+    };
+    let response = match request {
+        Request::Invoke(invocation) => {
+            // Saves the host one remote call per key when the client already knows the footprint.
+            if let Some(footprint) = &invocation.footprint {
+                let _ = fork.store.prefetch_footprint(footprint);
+            }
+            let simulation = fork
+                .simulate_with(
+                    invocation.op.host_function,
+                    &invocation.source,
+                    &invocation.options,
+                )
+                .map_err(error)?;
+            response(&simulation.result)
+        }
+        Request::ExtendTtl { keys, extend_to } => {
+            let simulation = fork.simulate_extend_ttl(&keys, extend_to).map_err(error)?;
+            ttl_response(
+                &simulation.transaction_data,
+                simulation.restore_preamble.as_ref(),
+            )
+        }
+        Request::Restore { keys } => {
+            let data = fork.simulate_restore(&keys).map_err(error)?;
+            ttl_response(&data, None)
+        }
+    };
+    response.map_err(|error| error.to_string())
+}
+
+/// The response to `ExtendFootprintTtl` or `RestoreFootprint`: no results, events or changes.
+fn ttl_response(
+    data: &SorobanTransactionData,
+    restore_preamble: Option<&SorobanTransactionData>,
+) -> Result<Response, parhelion_engine::xdr::Error> {
+    let restore_preamble = restore_preamble
+        .map(|preamble| {
+            Ok::<_, parhelion_engine::xdr::Error>(RestorePreamble {
+                transaction_data: b64(preamble)?,
+                min_resource_fee: preamble.resource_fee.to_string(),
+            })
+        })
+        .transpose()?;
+    Ok(Response {
+        transaction_data: Some(b64(data)?),
+        min_resource_fee: min_resource_fee(data),
+        restore_preamble,
+        ..Default::default()
+    })
+}
+
+/// Left out when zero, as Stellar RPC does.
+fn min_resource_fee(data: &SorobanTransactionData) -> Option<String> {
+    (data.resource_fee != 0).then(|| data.resource_fee.to_string())
 }
 
 fn response(
@@ -277,12 +356,7 @@ fn response(
         Err(error) => (Some(format!("HostError: {:?}", error.error)), vec![]),
     };
     let transaction_data = result.transaction_data.as_ref().map(b64).transpose()?;
-    let min_resource_fee = result
-        .transaction_data
-        .as_ref()
-        .map(|data| data.resource_fee)
-        .filter(|fee| *fee != 0)
-        .map(|fee| fee.to_string());
+    let min_resource_fee = result.transaction_data.as_ref().and_then(min_resource_fee);
     let events = result
         .diagnostic_events
         .iter()
@@ -300,7 +374,7 @@ fn response(
         min_resource_fee,
         results,
         state_changes,
-        latest_ledger: 0,
+        ..Default::default()
     })
 }
 
@@ -345,16 +419,25 @@ mod tests {
         ContractEventType, ContractEventV0, ContractId, DiagnosticEvent, ExtendFootprintTtlOp,
         ExtensionPoint, FeeBumpTransaction, FeeBumpTransactionEnvelope, FeeBumpTransactionExt,
         Hash, HostFunction, InvokeContractArgs, LedgerEntry, LedgerEntryData, LedgerEntryExt,
-        MuxedAccount, MuxedAccountMed25519, PaymentOp, Preconditions, ScAddress, ScErrorCode,
-        ScErrorType, ScSymbol, ScVal, SequenceNumber, SorobanAuthorizationEntry,
-        SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials,
-        SorobanResources, SorobanTransactionData, SorobanTransactionDataExt, Transaction,
-        TransactionV1Envelope, Uint256, VecM,
+        LedgerKeyContractCode, MuxedAccount, MuxedAccountMed25519, PaymentOp, Preconditions,
+        RestoreFootprintOp, ScAddress, ScErrorCode, ScErrorType, ScSymbol, ScVal, SequenceNumber,
+        SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+        SorobanCredentials, SorobanResources, SorobanTransactionData, SorobanTransactionDataExt,
+        Transaction, TransactionV1Envelope, Uint256, VecM,
     };
     use parhelion_engine::HostError;
     use serde_json::json;
 
     use super::*;
+
+    impl Request {
+        fn invocation(self) -> Invocation {
+            match self {
+                Request::Invoke(invocation) => *invocation,
+                other => panic!("not an invocation: {other:?}"),
+            }
+        }
+    }
 
     fn account(byte: u8) -> AccountId {
         AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([byte; 32])))
@@ -453,7 +536,9 @@ mod tests {
 
     #[test]
     fn reads_an_invocation_with_recording_auth_by_default() {
-        let request = read(transaction(vec![operation(invoke(vec![]))])).unwrap();
+        let request = read(transaction(vec![operation(invoke(vec![]))]))
+            .unwrap()
+            .invocation();
 
         assert_eq!(request.op.host_function, host_function());
         assert_eq!(request.source, account(1));
@@ -463,7 +548,9 @@ mod tests {
 
     #[test]
     fn auth_entries_mean_enforcing_by_default() {
-        let request = read(transaction(vec![operation(invoke(vec![auth_entry()]))])).unwrap();
+        let request = read(transaction(vec![operation(invoke(vec![auth_entry()]))]))
+            .unwrap()
+            .invocation();
         assert_eq!(
             request.options.auth_mode,
             AuthMode::Enforce(vec![auth_entry()])
@@ -482,7 +569,8 @@ mod tests {
                 auth_mode: Some(mode.into()),
                 ..params(tx())
             })
-            .unwrap();
+            .unwrap()
+            .invocation();
             assert_eq!(request.options.auth_mode, expected, "{mode}");
         }
     }
@@ -524,7 +612,8 @@ mod tests {
             use_upgraded_auth: true,
             ..params(envelope(transaction(vec![operation(invoke(vec![]))])))
         })
-        .unwrap();
+        .unwrap()
+        .invocation();
         assert_eq!(request.options.instruction_leeway, 5000);
         assert!(request.options.use_upgraded_auth);
     }
@@ -537,7 +626,7 @@ mod tests {
             ed25519: Uint256([2; 32]),
         }));
 
-        let request = read(transaction(vec![op])).unwrap();
+        let request = read(transaction(vec![op])).unwrap().invocation();
 
         assert_eq!(request.source, account(2));
     }
@@ -559,7 +648,9 @@ mod tests {
             signatures: VecM::default(),
         });
 
-        let request = read_request(params(b64(&envelope).unwrap())).unwrap();
+        let request = read_request(params(b64(&envelope).unwrap()))
+            .unwrap()
+            .invocation();
 
         assert_eq!(request.source, account(1));
         assert_eq!(request.footprint, Some(footprint()));
@@ -634,6 +725,78 @@ mod tests {
         assert_eq!(
             with_auth_mode.unwrap_err(),
             "cannot set authMode with non-InvokeHostFunction operations"
+        );
+    }
+
+    fn ttl_transaction(body: OperationBody) -> Transaction {
+        let mut data = soroban_data();
+        data.resources.footprint = LedgerFootprint {
+            read_only: vec![data_entry(1).to_key()].try_into().unwrap(),
+            read_write: vec![code_key()].try_into().unwrap(),
+        };
+        let mut tx = transaction(vec![operation(body)]);
+        tx.ext = TransactionExt::V1(data);
+        tx
+    }
+
+    fn code_key() -> LedgerKey {
+        LedgerKey::ContractCode(LedgerKeyContractCode {
+            hash: Hash([9; 32]),
+        })
+    }
+
+    #[test]
+    fn extend_takes_the_read_only_keys_and_restore_the_read_write_ones() {
+        let extend = OperationBody::ExtendFootprintTtl(ExtendFootprintTtlOp {
+            ext: ExtensionPoint::V0,
+            extend_to: 100,
+        });
+        let restore = OperationBody::RestoreFootprint(RestoreFootprintOp {
+            ext: ExtensionPoint::V0,
+        });
+
+        assert_eq!(
+            read(ttl_transaction(extend)).unwrap(),
+            Request::ExtendTtl {
+                keys: vec![data_entry(1).to_key()],
+                extend_to: 100,
+            }
+        );
+        assert_eq!(
+            read(ttl_transaction(restore)).unwrap(),
+            Request::Restore {
+                keys: vec![code_key()],
+            }
+        );
+    }
+
+    #[test]
+    fn a_ttl_response_has_transaction_data_and_maybe_a_restore_preamble() {
+        let mut preamble = soroban_data();
+        preamble.resource_fee = 0;
+
+        let with = to_result(ttl_response(&soroban_data(), Some(&preamble)).unwrap()).unwrap();
+        let without = to_result(ttl_response(&soroban_data(), None).unwrap()).unwrap();
+
+        assert_eq!(
+            with,
+            json!({
+                "transactionData": b64(&soroban_data()).unwrap(),
+                "minResourceFee": "100",
+                "restorePreamble": {
+                    "transactionData": b64(&preamble).unwrap(),
+                    "minResourceFee": "0",
+                },
+                "latestLedger": 0,
+            })
+        );
+        assert_eq!(
+            without,
+            json!({
+                "transactionData": b64(&soroban_data()).unwrap(),
+                "minResourceFee": "100",
+                "latestLedger": 0,
+            })
         );
     }
 
