@@ -85,7 +85,16 @@ cargo run -p parhelion-cli
 
 # Tests against a live mainnet RPC (default https://mainnet.sorobanrpc.com)
 PARHELION_MAINNET_RPC_URL=<url> cargo test --workspace -- --ignored
+
+# Regenerate docs/rpc-transcript.md
+cargo run -p parhelion-rpc --example rpc_transcript
+
+# Re-record the mainnet ledger the RPC conformance tests run on, offline
+PARHELION_RECORD_FIXTURE=1 cargo test -p parhelion-rpc --test conformance -- --ignored
 ```
+
+[`docs/rpc-transcript.md`](docs/rpc-transcript.md) shows one call of each RPC method, Parhelion's
+answer next to mainnet RPC's, and why each differing field differs.
 
 Git hooks: `pre-commit` runs `cargo fmt --check` and `cargo clippy -D warnings`;
 `pre-push` runs `cargo test`.

@@ -64,10 +64,19 @@ impl<S> Default for Methods<S> {
 }
 
 /// Decodes a method's `params` into its parameter type. Missing `params` decode as an empty
-/// object, so a type whose fields are all optional accepts them. A mismatch is `-32602`.
+/// object, so a type whose fields are all optional accepts them. Params go by name, as on Stellar
+/// RPC: an array, or anything that does not decode, is `-32602`.
 pub fn params<T: DeserializeOwned>(params: Option<Value>) -> Result<T, RpcError> {
-    let params = params.unwrap_or_else(|| Value::Object(Map::new()));
-    serde_json::from_value(params).map_err(RpcError::invalid_params)
+    let params = match params {
+        None => Value::Object(Map::new()),
+        Some(Value::Array(_)) => {
+            return Err(RpcError::undecodable_params(
+                "params must be an object of named parameters, not an array",
+            ))
+        }
+        Some(params) => params,
+    };
+    serde_json::from_value(params).map_err(RpcError::undecodable_params)
 }
 
 #[cfg(test)]
@@ -96,7 +105,8 @@ mod tests {
         let methods = Methods::<()>::new();
         let error = methods.call(&mut (), "nope", None).unwrap_err();
         assert_eq!(error.code, METHOD_NOT_FOUND);
-        assert!(error.message.contains("nope"));
+        assert_eq!(error.message, "method not found");
+        assert_eq!(error.data, Some(json!("nope")));
     }
 
     #[test]
@@ -134,5 +144,15 @@ mod tests {
     fn a_params_mismatch_is_invalid_params() {
         let error = params::<Limit>(Some(json!({"limit": "five"}))).unwrap_err();
         assert_eq!(error.code, INVALID_PARAMS);
+        assert_eq!(error.message, "invalid parameters");
+        assert!(error.data.is_some());
+    }
+
+    #[test]
+    fn positional_params_are_refused() {
+        for raw in [json!([]), json!([5])] {
+            let error = params::<Limit>(Some(raw)).unwrap_err();
+            assert_eq!(error.code, INVALID_PARAMS);
+        }
     }
 }

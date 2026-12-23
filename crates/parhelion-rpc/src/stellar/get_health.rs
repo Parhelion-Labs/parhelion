@@ -34,7 +34,8 @@ fn health(latest: &LedgerInfo, oldest: ForkPoint) -> Health {
     }
 }
 
-pub(super) fn handle(fork: &mut Fork, _params: Option<Value>) -> Result<Value, RpcError> {
+pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, RpcError> {
+    super::no_params(params)?;
     to_result(health(&fork.ledger_info, fork.fork_point))
 }
 

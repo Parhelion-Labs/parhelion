@@ -2,92 +2,33 @@
 //! `cargo test -p parhelion-rpc -- --ignored`. Override the endpoint with
 //! `PARHELION_MAINNET_RPC_URL`.
 
-use std::collections::BTreeMap;
-use std::str::FromStr;
+mod common;
 
 use parhelion_engine::xdr::{
-    AccountId, ContractDataDurability, ContractExecutable, ExtendFootprintTtlOp, ExtensionPoint,
-    InvokeHostFunctionOp, LedgerEntryData, LedgerFootprint, LedgerKey, LedgerKeyContractData,
-    Limits, Memo, MuxedAccount, Operation, OperationBody, Preconditions, PublicKey, ReadXdr,
-    RestoreFootprintOp, ScAddress, ScVal, SequenceNumber, SorobanResources, SorobanTransactionData,
-    SorobanTransactionDataExt, Transaction, TransactionEnvelope, TransactionExt,
-    TransactionV1Envelope, VecM, WriteXdr,
+    ContractExecutable, LedgerEntryData, Limits, ReadXdr, ScVal, SorobanTransactionData,
 };
-use parhelion_engine::{invoke_contract, Fork, ForkOptions, MAINNET_PASSPHRASE};
-use parhelion_rpc::{spawn_fork, stellar_methods, Methods, Server, ServerOptions, DEFAULT_HOST};
-use serde_json::{json, Value};
+use parhelion_engine::{Fork, ForkOptions, MAINNET_PASSPHRASE};
+use parhelion_rpc::Methods;
+use serde_json::json;
 
-const DEFAULT_MAINNET_RPC_URL: &str = "https://mainnet.sorobanrpc.com";
+use common::{
+    b64, call, call_with, extend, mainnet_url, missing_key, restore, shape, ttl_operation,
+    usdc_call, usdc_instance,
+};
 
-const USDC_SAC: &str = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
-const SOURCE: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
-
-fn mainnet_url() -> String {
-    std::env::var("PARHELION_MAINNET_RPC_URL")
-        .unwrap_or_else(|_| DEFAULT_MAINNET_RPC_URL.to_owned())
+fn fork_options() -> ForkOptions {
+    ForkOptions {
+        rpc_url: mainnet_url(),
+        pin_ledger: None,
+        // Only a pinned fork writes to disk.
+        cache_dir: std::env::temp_dir(),
+        passphrase: None,
+    }
 }
 
-/// Starts a server on a fresh fork of mainnet and returns its URL.
-async fn serve(methods: Methods<Fork>) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    let worker = spawn_fork(
-        ForkOptions {
-            rpc_url: mainnet_url(),
-            pin_ledger: None,
-            cache_dir: dir.path().to_path_buf(),
-            passphrase: None,
-        },
-        methods,
-    )
-    .await
-    .unwrap();
-    let options = ServerOptions {
-        host: DEFAULT_HOST,
-        port: 0,
-    };
-    let server = Server::bind(options, worker).await.unwrap();
-    let url = format!("http://{}/", server.local_addr().unwrap());
-    tokio::spawn(server.run(std::future::pending()));
-    url
-}
-
-/// The `result` of `method` called with no params at `url`.
-async fn call(url: &str, method: &str) -> Value {
-    call_with(url, method, Value::Null).await
-}
-
-async fn call_with(url: &str, method: &str, params: Value) -> Value {
-    let body: Value = reqwest::Client::new()
-        .post(url)
-        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(body.get("error").is_none(), "{method}: {body}");
-    body["result"].clone()
-}
-
-/// Each field of a result with its JSON type, to compare shapes rather than values.
-fn shape(result: &Value) -> BTreeMap<String, &'static str> {
-    result
-        .as_object()
-        .expect("an object result")
-        .iter()
-        .map(|(key, value)| {
-            let kind = match value {
-                Value::Null => "null",
-                Value::Bool(_) => "bool",
-                Value::Number(_) => "number",
-                Value::String(_) => "string",
-                Value::Array(_) => "array",
-                Value::Object(_) => "object",
-            };
-            (key.clone(), kind)
-        })
-        .collect()
+/// A server on a fresh fork of mainnet.
+async fn serve() -> String {
+    common::serve(fork_options()).await
 }
 
 #[tokio::test]
@@ -97,7 +38,7 @@ async fn serves_calls_from_a_fork_created_on_the_worker_thread() {
     methods.register("protocolVersion", |fork, _| {
         Ok(json!(fork.ledger_info.protocol_version))
     });
-    let url = serve(methods).await;
+    let url = common::serve_methods(fork_options(), methods).await;
 
     let protocol = call(&url, "protocolVersion").await.as_u64().unwrap();
 
@@ -107,7 +48,7 @@ async fn serves_calls_from_a_fork_created_on_the_worker_thread() {
 #[tokio::test]
 #[ignore = "needs network access to a mainnet RPC"]
 async fn the_read_methods_answer_with_the_same_fields_as_mainnet_rpc() {
-    let fork = serve(stellar_methods()).await;
+    let fork = serve().await;
     let mainnet = mainnet_url();
 
     for method in [
@@ -125,7 +66,7 @@ async fn the_read_methods_answer_with_the_same_fields_as_mainnet_rpc() {
 #[tokio::test]
 #[ignore = "needs network access to a mainnet RPC"]
 async fn the_fork_reports_its_own_passphrase_and_its_own_ledger() {
-    let fork = serve(stellar_methods()).await;
+    let fork = serve().await;
     let mainnet = call(&mainnet_url(), "getNetwork").await;
 
     let network = call(&fork, "getNetwork").await;
@@ -150,15 +91,9 @@ async fn the_fork_reports_its_own_passphrase_and_its_own_ledger() {
 #[tokio::test]
 #[ignore = "needs network access to a mainnet RPC"]
 async fn get_ledger_entries_serves_the_usdc_instance_as_mainnet_does() {
-    let fork = serve(stellar_methods()).await;
-    let instance = usdc_instance().to_xdr_base64(Limits::none()).unwrap();
-    // The same contract's instance under a temporary durability does not exist.
-    let missing = LedgerKey::ContractData(LedgerKeyContractData {
-        contract: ScAddress::from_str(USDC_SAC).unwrap(),
-        key: ScVal::LedgerKeyContractInstance,
-        durability: ContractDataDurability::Temporary,
-    });
-    let missing = missing.to_xdr_base64(Limits::none()).unwrap();
+    let fork = serve().await;
+    let instance = b64(&usdc_instance());
+    let missing = b64(&missing_key());
     let params = json!({ "keys": [missing, instance] });
 
     let ours = call_with(&fork, "getLedgerEntries", params.clone()).await;
@@ -183,75 +118,10 @@ async fn get_ledger_entries_serves_the_usdc_instance_as_mainnet_does() {
     assert_eq!(ours["latestLedger"], latest["sequence"]);
 }
 
-fn usdc_instance() -> LedgerKey {
-    LedgerKey::ContractData(LedgerKeyContractData {
-        contract: ScAddress::from_str(USDC_SAC).unwrap(),
-        key: ScVal::LedgerKeyContractInstance,
-        durability: ContractDataDurability::Persistent,
-    })
-}
-
-/// A base64 envelope calling `function` of the USDC contract from `SOURCE`.
-fn usdc_call(function: &str) -> String {
-    let host_function =
-        invoke_contract(ScAddress::from_str(USDC_SAC).unwrap(), function, vec![]).unwrap();
-    let body = OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
-        host_function,
-        auth: VecM::default(),
-    });
-    envelope(body, TransactionExt::V0)
-}
-
-/// A base64 envelope with `body` and a footprint of `read_only` and `read_write`.
-fn ttl_operation(
-    body: OperationBody,
-    read_only: Vec<LedgerKey>,
-    read_write: Vec<LedgerKey>,
-) -> String {
-    let data = SorobanTransactionData {
-        ext: SorobanTransactionDataExt::V0,
-        resources: SorobanResources {
-            footprint: LedgerFootprint {
-                read_only: read_only.try_into().unwrap(),
-                read_write: read_write.try_into().unwrap(),
-            },
-            instructions: 0,
-            disk_read_bytes: 0,
-            write_bytes: 0,
-        },
-        resource_fee: 0,
-    };
-    envelope(body, TransactionExt::V1(data))
-}
-
-fn envelope(body: OperationBody, ext: TransactionExt) -> String {
-    let PublicKey::PublicKeyTypeEd25519(source) = AccountId::from_str(SOURCE).unwrap().0;
-    let tx = Transaction {
-        source_account: MuxedAccount::Ed25519(source),
-        fee: 100,
-        seq_num: SequenceNumber(1),
-        cond: Preconditions::None,
-        memo: Memo::None,
-        operations: vec![Operation {
-            source_account: None,
-            body,
-        }]
-        .try_into()
-        .unwrap(),
-        ext,
-    };
-    TransactionEnvelope::Tx(TransactionV1Envelope {
-        tx,
-        signatures: VecM::default(),
-    })
-    .to_xdr_base64(Limits::none())
-    .unwrap()
-}
-
 #[tokio::test]
 #[ignore = "needs network access to a mainnet RPC"]
 async fn simulate_transaction_agrees_with_mainnet_on_a_usdc_call() {
-    let fork = serve(stellar_methods()).await;
+    let fork = serve().await;
     let params = json!({ "transaction": usdc_call("decimals") });
 
     let ours = call_with(&fork, "simulateTransaction", params.clone()).await;
@@ -270,7 +140,7 @@ async fn simulate_transaction_agrees_with_mainnet_on_a_usdc_call() {
 #[tokio::test]
 #[ignore = "needs network access to a mainnet RPC"]
 async fn a_failing_simulation_is_a_result_with_an_error() {
-    let fork = serve(stellar_methods()).await;
+    let fork = serve().await;
     let params = json!({ "transaction": usdc_call("no_such_function") });
 
     let ours = call_with(&fork, "simulateTransaction", params.clone()).await;
@@ -283,18 +153,11 @@ async fn a_failing_simulation_is_a_result_with_an_error() {
     assert!(ours["latestLedger"].as_u64().unwrap() > 0);
 }
 
-fn extend(extend_to: u32) -> OperationBody {
-    OperationBody::ExtendFootprintTtl(ExtendFootprintTtlOp {
-        ext: ExtensionPoint::V0,
-        extend_to,
-    })
-}
-
 #[tokio::test]
 #[ignore = "needs network access to a mainnet RPC"]
 async fn extending_the_usdc_instance_agrees_with_mainnet() {
-    let fork = serve(stellar_methods()).await;
-    let instance = usdc_instance().to_xdr_base64(Limits::none()).unwrap();
+    let fork = serve().await;
+    let instance = b64(&usdc_instance());
     let entries = call_with(&fork, "getLedgerEntries", json!({ "keys": [instance] })).await;
     let ledger = entries["latestLedger"].as_u64().unwrap() as u32;
     let live_until = entries["entries"][0]["liveUntilLedgerSeq"]
@@ -329,11 +192,8 @@ async fn extending_the_usdc_instance_agrees_with_mainnet() {
 #[tokio::test]
 #[ignore = "needs network access to a mainnet RPC"]
 async fn restoring_a_live_entry_agrees_with_mainnet() {
-    let fork = serve(stellar_methods()).await;
-    let restore = OperationBody::RestoreFootprint(RestoreFootprintOp {
-        ext: ExtensionPoint::V0,
-    });
-    let params = json!({ "transaction": ttl_operation(restore, vec![], vec![usdc_instance()]) });
+    let fork = serve().await;
+    let params = json!({ "transaction": ttl_operation(restore(), vec![], vec![usdc_instance()]) });
 
     let ours = call_with(&fork, "simulateTransaction", params.clone()).await;
     let theirs = call_with(&mainnet_url(), "simulateTransaction", params).await;
