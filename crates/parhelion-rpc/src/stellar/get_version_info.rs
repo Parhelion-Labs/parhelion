@@ -39,7 +39,7 @@ fn version_info(protocol_version: u32) -> VersionInfo {
 
 pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, RpcError> {
     super::no_params(params)?;
-    to_result(version_info(fork.ledger_info.protocol_version))
+    to_result(version_info(fork.ledger_info().protocol_version))
 }
 
 #[cfg(test)]

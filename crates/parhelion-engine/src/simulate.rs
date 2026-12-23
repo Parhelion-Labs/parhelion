@@ -114,13 +114,14 @@ impl Fork {
             }
         };
 
+        let ledger_info = self.ledger_info();
         let snapshot: Rc<dyn SnapshotSource> = self.store.clone();
         let result = self.run(|| {
             simulate_invoke_host_function_op(
                 snapshot,
                 &self.network_config,
                 &adjustment,
-                &self.ledger_info,
+                &ledger_info,
                 host_function,
                 auth_mode,
                 source_account,
@@ -142,23 +143,21 @@ impl Fork {
     ) -> Result<ExtendTtlSimulation> {
         let keys = unique(keys);
         let adjustment = SimulationAdjustmentConfig::default_adjustment();
+        let ledger_info = self.ledger_info();
         self.run(|| {
             let _ = self.store.prefetch(&keys);
             // A new source each time, so keys restored here never reach the next simulation.
-            let source = AutoRestoringSnapshotSource::new(self.store.clone(), &self.ledger_info)?;
+            let source = AutoRestoringSnapshotSource::new(self.store.clone(), &ledger_info)?;
             let extend = simulate_extend_ttl_op(
                 &source,
                 &self.network_config,
                 &adjustment,
-                &self.ledger_info,
+                &ledger_info,
                 &keys,
                 extend_to,
             )?;
-            let restore = source.simulate_restore_keys_op(
-                &self.network_config,
-                &adjustment,
-                &self.ledger_info,
-            )?;
+            let restore =
+                source.simulate_restore_keys_op(&self.network_config, &adjustment, &ledger_info)?;
             Ok(ExtendTtlSimulation {
                 transaction_data: extend.transaction_data,
                 restore_preamble: restore.map(|restore| restore.transaction_data),
@@ -169,13 +168,14 @@ impl Fork {
     /// Simulates a `RestoreFootprint` of `keys`. Keys that are live are left out.
     pub fn simulate_restore(&self, keys: &[LedgerKey]) -> Result<SorobanTransactionData> {
         let keys = unique(keys);
+        let ledger_info = self.ledger_info();
         self.run(|| {
             let _ = self.store.prefetch(&keys);
             let restore = simulate_restore_op(
                 self.store.as_ref(),
                 &self.network_config,
                 &SimulationAdjustmentConfig::default_adjustment(),
-                &self.ledger_info,
+                &ledger_info,
                 &keys,
             )?;
             Ok(restore.transaction_data)
@@ -225,93 +225,13 @@ pub fn invoke_contract(
 
 #[cfg(test)]
 mod tests {
-    use parhelion_state::fetcher::{FetchError, FetchResult};
-    use parhelion_state::store::{LayeredStore, RemoteSource};
-    use soroban_env_host_curr::fees::RentFeeConfiguration;
-    use soroban_env_host_curr::LedgerInfo;
-    use soroban_simulation_curr::NetworkConfig;
-
     use super::*;
+    use crate::test_fork::{deploy_ledger_contract, fork, CLOSE_TIME, LEDGER};
     use crate::xdr::{
-        ContractCostParamEntry, ContractCostParams, ContractCostType, ContractDataDurability,
-        ContractDataEntry, ContractId, ExtensionPoint, Hash, LedgerEntry, LedgerEntryData,
-        LedgerEntryExt,
+        ContractDataDurability, ContractDataEntry, ContractId, ExtensionPoint, Hash, LedgerEntry,
+        LedgerEntryData, LedgerEntryExt,
     };
-    use crate::ForkPoint;
-
-    const LEDGER: u32 = 1000;
-
-    struct Remote {
-        fail: bool,
-    }
-
-    impl RemoteSource for Remote {
-        fn fetch(&self, keys: &[LedgerKey]) -> Vec<FetchResult> {
-            keys.iter()
-                .map(|_| {
-                    if self.fail {
-                        Err(FetchError::Stopped)
-                    } else {
-                        Ok(None)
-                    }
-                })
-                .collect()
-        }
-    }
-
-    fn network_config() -> NetworkConfig {
-        let costs = || {
-            let entry = ContractCostParamEntry {
-                ext: ExtensionPoint::V0,
-                const_term: 10,
-                linear_term: 1,
-            };
-            ContractCostParams(
-                vec![entry; ContractCostType::variants().len()]
-                    .try_into()
-                    .unwrap(),
-            )
-        };
-        NetworkConfig {
-            rent_fee_configuration: RentFeeConfiguration {
-                fee_per_rent_1kb: 1000,
-                fee_per_write_1kb: 1000,
-                fee_per_write_entry: 100,
-                persistent_rent_rate_denominator: 100,
-                temporary_rent_rate_denominator: 1000,
-            },
-            tx_max_instructions: 100_000_000,
-            tx_memory_limit: 40_000_000,
-            cpu_cost_params: costs(),
-            memory_cost_params: costs(),
-            min_temp_entry_ttl: 16,
-            min_persistent_entry_ttl: 4096,
-            max_entry_ttl: 1_000_000,
-            ..Default::default()
-        }
-    }
-
-    fn fork(fail: bool) -> Fork {
-        Fork {
-            store: Rc::new(LayeredStore::new(Box::new(Remote { fail }))),
-            ledger_info: LedgerInfo {
-                protocol_version: 30,
-                sequence_number: LEDGER,
-                timestamp: 0,
-                network_id: [0; 32],
-                base_reserve: 0,
-                min_temp_entry_ttl: 16,
-                min_persistent_entry_ttl: 4096,
-                max_entry_ttl: 1_000_000,
-            },
-            network_config: network_config(),
-            passphrase: "test".into(),
-            fork_point: ForkPoint {
-                sequence: LEDGER,
-                close_time: 0,
-            },
-        }
-    }
+    use parhelion_state::fetcher::FetchError;
 
     /// A persistent entry stored locally with its TTL; returns its key.
     fn persistent(fork: &Fork, id: u32, live_until: u32) -> LedgerKey {
@@ -432,5 +352,27 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_contract_reads_the_ledger_from_the_clock() {
+        let fork = fork(false);
+        let contract = deploy_ledger_contract(&fork);
+        let source = AccountId(crate::xdr::PublicKey::PublicKeyTypeEd25519(
+            crate::xdr::Uint256([1; 32]),
+        ));
+        let read = |function| {
+            let call = invoke_contract(contract.clone(), function, vec![]).unwrap();
+            let simulation = fork.simulate(call, &source).unwrap();
+            simulation.return_value().unwrap().clone()
+        };
+
+        assert_eq!(read("now"), ScVal::U64(CLOSE_TIME));
+        assert_eq!(read("sequence"), ScVal::U32(LEDGER));
+
+        fork.clock.advance(3, 60).unwrap();
+
+        assert_eq!(read("now"), ScVal::U64(CLOSE_TIME + 60));
+        assert_eq!(read("sequence"), ScVal::U32(LEDGER + 3));
     }
 }

@@ -9,7 +9,6 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
 
 use parhelion_engine::xdr::{
     DiagnosticEvent, LedgerCloseMeta, LedgerEntryData, LedgerEntryExt, LedgerHeader, LedgerKey,
@@ -17,49 +16,11 @@ use parhelion_engine::xdr::{
 };
 use parhelion_engine::ForkOptions;
 use serde_json::{json, Value};
-use tempfile::TempDir;
 
 use common::{
-    account, b64, call, extend, mainnet_url, missing_key, post, restore, serve, ttl_operation,
-    usdc_call, usdc_instance, USDC_ISSUER,
+    account, b64, call, extend, fixture_dir, mainnet_url, missing_key, offline, post, restore,
+    serve, ttl_operation, usdc_call, usdc_instance, USDC_ISSUER,
 };
-
-/// Nothing listens there, so a key missing from the fixture fails loudly.
-const UNREACHABLE: &str = "http://127.0.0.1:9";
-
-fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mainnet")
-}
-
-/// The recorded ledger: the fixture holds one directory, named by its sequence number.
-fn fixture_ledger() -> u32 {
-    let mut ledgers = fs::read_dir(fixture_dir())
-        .expect("a recorded fixture")
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().parse::<u32>());
-    let ledger = ledgers.next().expect("one recorded ledger").unwrap();
-    assert!(ledgers.next().is_none(), "more than one recorded ledger");
-    ledger
-}
-
-/// A server on the recorded ledger. The fixture is copied so that no test writes to it.
-async fn offline() -> (TempDir, String) {
-    let ledger = fixture_ledger();
-    let dir = tempfile::tempdir().unwrap();
-    let copy = dir.path().join(ledger.to_string());
-    fs::create_dir(&copy).unwrap();
-    for file in fs::read_dir(fixture_dir().join(ledger.to_string())).unwrap() {
-        let file = file.unwrap();
-        fs::copy(file.path(), copy.join(file.file_name())).unwrap();
-    }
-    let url = serve(ForkOptions {
-        rpc_url: UNREACHABLE.into(),
-        pin_ledger: Some(ledger),
-        cache_dir: dir.path().to_path_buf(),
-        passphrase: None,
-    })
-    .await;
-    (dir, url)
-}
 
 #[derive(Debug, Clone, Copy)]
 enum Type {
@@ -396,37 +357,37 @@ async fn simulate_transaction(url: &str) {
 
 #[tokio::test]
 async fn get_health_conforms() {
-    let (_fixture, url) = offline().await;
+    let (_fixture, url) = offline(None).await;
     get_health(&url).await;
 }
 
 #[tokio::test]
 async fn get_network_conforms() {
-    let (_fixture, url) = offline().await;
+    let (_fixture, url) = offline(None).await;
     get_network(&url).await;
 }
 
 #[tokio::test]
 async fn get_version_info_conforms() {
-    let (_fixture, url) = offline().await;
+    let (_fixture, url) = offline(None).await;
     get_version_info(&url).await;
 }
 
 #[tokio::test]
 async fn get_latest_ledger_conforms() {
-    let (_fixture, url) = offline().await;
+    let (_fixture, url) = offline(None).await;
     get_latest_ledger(&url).await;
 }
 
 #[tokio::test]
 async fn get_ledger_entries_conforms() {
-    let (_fixture, url) = offline().await;
+    let (_fixture, url) = offline(None).await;
     get_ledger_entries(&url).await;
 }
 
 #[tokio::test]
 async fn simulate_transaction_conforms() {
-    let (_fixture, url) = offline().await;
+    let (_fixture, url) = offline(None).await;
     simulate_transaction(&url).await;
 }
 
@@ -459,6 +420,7 @@ async fn record_the_fixture() {
         pin_ledger: Some(ledger),
         cache_dir: fixture_dir(),
         passphrase: None,
+        block_time: None,
     })
     .await;
 

@@ -23,6 +23,7 @@ fn fork_options() -> ForkOptions {
         // Only a pinned fork writes to disk.
         cache_dir: std::env::temp_dir(),
         passphrase: None,
+        block_time: None,
     }
 }
 
@@ -36,7 +37,7 @@ async fn serve() -> String {
 async fn serves_calls_from_a_fork_created_on_the_worker_thread() {
     let mut methods = Methods::<Fork>::new();
     methods.register("protocolVersion", |fork, _| {
-        Ok(json!(fork.ledger_info.protocol_version))
+        Ok(json!(fork.ledger_info().protocol_version))
     });
     let url = common::serve_methods(fork_options(), methods).await;
 

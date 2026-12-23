@@ -119,7 +119,7 @@ pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, Rp
     let params = crate::params::<Params>(params)?;
     to_result(get_ledger_entries(
         &fork.store,
-        fork.ledger_info.sequence_number,
+        fork.clock.now().sequence,
         params,
     )?)
 }

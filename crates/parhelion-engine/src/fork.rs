@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use parhelion_state::disk_cache::DiskCache;
 use parhelion_state::fetcher::Fetcher;
@@ -15,11 +16,18 @@ use sha2::{Digest, Sha256};
 use soroban_env_host_curr::LedgerInfo;
 use soroban_simulation_curr::NetworkConfig;
 
-use crate::xdr::{ConfigSettingId, LedgerKey, LedgerKeyConfigSetting};
+use crate::clock::LedgerClock;
+use crate::xdr::{
+    ConfigSettingEntry, ConfigSettingId, LedgerEntry, LedgerEntryData, LedgerKey,
+    LedgerKeyConfigSetting,
+};
 use crate::{Error, Result};
 
 /// Mainnet's base reserve in stroops. It lives in the ledger header, not in any entry.
 const BASE_RESERVE: u32 = 5_000_000;
+
+/// Mainnet's target ledger close time, for a network whose configuration does not state one.
+const DEFAULT_LEDGER_CLOSE: Duration = Duration::from_secs(5);
 
 pub const MAINNET_PASSPHRASE: &str = "Public Global Stellar Network ; September 2015";
 pub const TESTNET_PASSPHRASE: &str = "Test SDF Network ; September 2015";
@@ -49,6 +57,8 @@ pub struct ForkOptions {
     /// The fork's network passphrase. `None` uses [`fork_passphrase`] of the remote's, so
     /// nothing signed for the fork is valid on the remote network.
     pub passphrase: Option<String>,
+    /// `None`: a ledger closes only when the fork is told to. `Some(t)`: one also closes every `t`.
+    pub block_time: Option<Duration>,
 }
 
 pub type Remote = Box<dyn RemoteSource + Send + Sync>;
@@ -56,13 +66,15 @@ pub type Remote = Box<dyn RemoteSource + Send + Sync>;
 pub struct Fork {
     /// Shared with the host, which takes its snapshot source as an `Rc`.
     pub store: Rc<LayeredStore<Remote>>,
-    /// The current ledger. Its `network_id` is the hash of [`passphrase`](Self::passphrase).
-    pub ledger_info: LedgerInfo,
+    /// The fork's current ledger, moving forward from the fork point.
+    pub clock: LedgerClock,
     pub network_config: NetworkConfig,
     /// The network passphrase clients sign with.
     pub passphrase: String,
     /// The remote ledger the fork started from, the oldest ledger it serves.
     pub fork_point: ForkPoint,
+    /// Everything [`ledger_info`](Self::ledger_info) holds but the clock's sequence and time.
+    pub(crate) ledger: LedgerInfo,
 }
 
 /// A ledger the fork knows by sequence number and close time.
@@ -107,17 +119,49 @@ impl Fork {
         };
         network_config.fill_config_fields_in_ledger_info(&mut ledger_info);
 
+        let fork_point = ForkPoint {
+            sequence: header.sequence,
+            close_time: header.close_time,
+        };
+        let clock = LedgerClock::new(fork_point, ledger_close(&store)?, options.block_time)?;
         Ok(Self {
             store: Rc::new(store),
-            ledger_info,
+            clock,
             network_config,
             passphrase,
-            fork_point: ForkPoint {
-                sequence: header.sequence,
-                close_time: header.close_time,
-            },
+            fork_point,
+            ledger: ledger_info,
         })
     }
+
+    /// What the host runs with: the network's settings at the clock's current ledger. Its
+    /// `network_id` is the hash of [`passphrase`](Self::passphrase).
+    pub fn ledger_info(&self) -> LedgerInfo {
+        let now = self.clock.now();
+        LedgerInfo {
+            sequence_number: now.sequence,
+            timestamp: now.timestamp,
+            ..self.ledger.clone()
+        }
+    }
+}
+
+/// The network's target time between ledgers.
+fn ledger_close(store: &LayeredStore<Remote>) -> Result<Duration> {
+    let key = LedgerKey::ConfigSetting(LedgerKeyConfigSetting {
+        config_setting_id: ConfigSettingId::ScpTiming,
+    });
+    let entry = store.entries(&[key])?.pop().flatten();
+    Ok(match entry {
+        Some((
+            LedgerEntry {
+                data: LedgerEntryData::ConfigSetting(ConfigSettingEntry::ScpTiming(timing)),
+                ..
+            },
+            _,
+        )) => Duration::from_millis(timing.ledger_target_close_time_milliseconds.into()),
+        _ => DEFAULT_LEDGER_CLOSE,
+    })
 }
 
 /// Every `ConfigSetting` key, so the network configuration loads in one remote call.

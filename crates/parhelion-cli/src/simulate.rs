@@ -73,11 +73,13 @@ pub async fn run(args: Args) -> Result<ExitCode> {
         pin_ledger: args.pin_ledger,
         cache_dir: args.cache_dir,
         passphrase: None,
+        block_time: None,
     })
     .await?;
+    let ledger = fork.ledger_info();
     println!(
         "ledger {} (protocol {}) via {rpc_url}",
-        fork.ledger_info.sequence_number, fork.ledger_info.protocol_version
+        ledger.sequence_number, ledger.protocol_version
     );
 
     let simulation = fork.simulate(host_function, &source)?;

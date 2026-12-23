@@ -82,7 +82,7 @@ pub fn close_meta(header: LedgerHeader) -> Result<LedgerCloseMeta> {
 impl Fork {
     /// The header of the fork's current ledger.
     pub fn ledger_header(&self) -> LedgerHeader {
-        header(&self.ledger_info)
+        header(&self.ledger_info())
     }
 }
 
