@@ -1,6 +1,7 @@
-//! Simulation of Soroban invocations against a Parhelion fork.
+//! Simulation and execution of Soroban invocations against a Parhelion fork.
 
 pub mod clock;
+pub mod execute;
 pub mod fork;
 pub mod ledger;
 pub mod simulate;
@@ -8,6 +9,7 @@ pub mod simulate;
 mod test_fork;
 
 pub use clock::{ClockError, Ledger, LedgerClock};
+pub use execute::{Execution, Failure};
 pub use fork::{
     fork_passphrase, Fork, ForkOptions, ForkPoint, MAINNET_PASSPHRASE, TESTNET_PASSPHRASE,
 };
@@ -41,6 +43,9 @@ pub enum Error {
     /// The simulation itself could not run; a failing invocation is not an error here.
     #[error("simulation: {0:#}")]
     Simulation(#[source] anyhow::Error),
+    /// The execution itself could not run; a failing invocation is not an error here.
+    #[error("execution: {0:#}")]
+    Execution(#[source] anyhow::Error),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
