@@ -6,7 +6,8 @@ use std::path::Path;
 use std::str::FromStr;
 
 use parhelion_engine::xdr::{
-    AccountId, ContractDataDurability, LedgerKey, LedgerKeyContractData, ScAddress, ScVal,
+    AccountId, ContractDataDurability, Int128Parts, LedgerKey, LedgerKeyContractData, ScAddress,
+    ScVal,
 };
 use parhelion_engine::{invoke_contract, Fork, ForkOptions, MAINNET_PASSPHRASE};
 use sha2::{Digest, Sha256};
@@ -15,6 +16,12 @@ const DEFAULT_MAINNET_RPC_URL: &str = "https://mainnet.sorobanrpc.com";
 
 /// Stellar Asset Contract of Circle's USDC on mainnet.
 const USDC_SAC: &str = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
+
+/// Stellar Asset Contract of the native asset, XLM, on mainnet.
+const XLM_SAC: &str = "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA";
+
+/// Circle's USDC issuer, an account holding XLM on mainnet.
+const USDC_ISSUER: &str = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
 
 /// An account that does not need to exist: the calls below require no authorization.
 const SOURCE: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -127,4 +134,49 @@ async fn simulates_a_mainnet_contract_call() {
     let again = fork.simulate(decimals(), &source).unwrap();
     assert_eq!(again.return_value().unwrap(), &ScVal::U32(7));
     assert!(again.fetched_keys.is_empty(), "{:?}", again.fetched_keys);
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn executes_a_mainnet_xlm_transfer_locally() {
+    let dir = tempfile::tempdir().unwrap();
+    let fork = Fork::connect(&options(None, dir.path())).await.unwrap();
+    let xlm = ScAddress::from_str(XLM_SAC).unwrap();
+    let from = AccountId::from_str(USDC_ISSUER).unwrap();
+    // To a contract: the SAC keeps its balance in a contract data entry the transfer creates.
+    let to = ScVal::Address(ScAddress::from_str(USDC_SAC).unwrap());
+    let balance = |fork: &Fork| {
+        let call = invoke_contract(xlm.clone(), "balance", vec![to.clone()]).unwrap();
+        match fork.simulate(call, &from).unwrap().return_value().unwrap() {
+            ScVal::I128(Int128Parts { hi: 0, lo }) => *lo,
+            other => panic!("{other:?}"),
+        }
+    };
+    let before = balance(&fork);
+    let transfer = invoke_contract(
+        xlm.clone(),
+        "transfer",
+        vec![
+            ScVal::Address(ScAddress::Account(from.clone())),
+            to.clone(),
+            ScVal::I128(Int128Parts { hi: 0, lo: 1234 }),
+        ],
+    )
+    .unwrap();
+    let simulation = fork.simulate(transfer.clone(), &from).unwrap();
+
+    let execution = fork
+        .execute(
+            &transfer,
+            simulation.transaction_data().unwrap(),
+            &simulation.result.auth,
+            &from,
+            [0; 32],
+        )
+        .unwrap();
+
+    assert!(execution.result.is_ok(), "{execution:?}");
+    // The simulation loaded the whole footprint.
+    assert!(fork.store.take_fetched().is_empty());
+    assert_eq!(balance(&fork), before + 1234);
 }

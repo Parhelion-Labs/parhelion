@@ -1,10 +1,13 @@
 //! A fork for unit tests: no remote, a small network configuration, and a way to deploy a
 //! contract without a Wasm toolchain.
 
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use parhelion_state::fetcher::{FetchError, FetchResult};
+use parhelion_state::rpc::RemoteEntry;
 use parhelion_state::store::{LayeredStore, RemoteSource};
 use sha2::{Digest, Sha256};
 use soroban_env_host_curr::fees::RentFeeConfiguration;
@@ -24,19 +27,29 @@ pub(crate) const LEDGER: u32 = 1000;
 pub(crate) const CLOSE_TIME: u64 = 1_700_000_000;
 const PROTOCOL: u32 = 30;
 
+/// Every request the remote received, one list of keys per call.
+pub(crate) type Requests = Arc<Mutex<Vec<Vec<LedgerKey>>>>;
+
+#[derive(Default)]
 struct Remote {
     fail: bool,
+    entries: HashMap<LedgerKey, LedgerEntry>,
+    requests: Requests,
 }
 
 impl RemoteSource for Remote {
     fn fetch(&self, keys: &[LedgerKey]) -> Vec<FetchResult> {
+        self.requests.lock().unwrap().push(keys.to_vec());
         keys.iter()
-            .map(|_| {
+            .map(|key| {
                 if self.fail {
-                    Err(FetchError::Stopped)
-                } else {
-                    Ok(None)
+                    return Err(FetchError::Stopped);
                 }
+                Ok(self.entries.get(key).map(|entry| RemoteEntry {
+                    key: key.clone(),
+                    entry: entry.clone(),
+                    live_until_ledger_seq: None,
+                }))
             })
             .collect()
     }
@@ -76,12 +89,33 @@ fn network_config() -> NetworkConfig {
 
 /// A fork at `LEDGER` whose remote has nothing, or fails every fetch.
 pub(crate) fn fork(fail: bool) -> Fork {
+    with_remote(Remote {
+        fail,
+        ..Default::default()
+    })
+}
+
+/// A fork whose remote holds `entries`, none of them with a TTL.
+pub(crate) fn fork_with(entries: impl IntoIterator<Item = LedgerEntry>) -> (Fork, Requests) {
+    let requests = Requests::default();
+    let fork = with_remote(Remote {
+        entries: entries
+            .into_iter()
+            .map(|entry| (entry.to_key(), entry))
+            .collect(),
+        requests: requests.clone(),
+        ..Default::default()
+    });
+    (fork, requests)
+}
+
+fn with_remote(remote: Remote) -> Fork {
     let fork_point = ForkPoint {
         sequence: LEDGER,
         close_time: CLOSE_TIME,
     };
     Fork {
-        store: Rc::new(LayeredStore::new(Box::new(Remote { fail }))),
+        store: Rc::new(LayeredStore::new(Box::new(remote))),
         clock: LedgerClock::new(fork_point, Duration::from_secs(5), None).unwrap(),
         network_config: network_config(),
         passphrase: "test".into(),
