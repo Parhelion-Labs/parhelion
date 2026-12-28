@@ -4,6 +4,66 @@ A local Stellar node that lazily forks mainnet.
 
 [![CI](https://github.com/Parhelion-Labs/parhelion/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Parhelion-Labs/parhelion/actions/workflows/ci.yml)
 
+## `parhelion start`
+
+Starts a local Stellar RPC server that forks mainnet. Point the stellar CLI, the JavaScript SDK or
+a dapp at it, and sign with one of the funded dev accounts it prints.
+
+```sh
+cargo run -q -p parhelion-cli -- start --fork mainnet --port 8000
+```
+
+```
+Parhelion 0.1.0: a local fork of mainnet
+
+RPC URL             http://127.0.0.1:8000
+Network passphrase  Parhelion Fork Network ; mainnet
+Forked ledger       66229743 (protocol 30) via https://mainnet.sorobanrpc.com
+Ledger clock        a ledger closes with each applied transaction
+
+Dev accounts, 10000 XLM each
+  (0) GCW2XD3DMRVHEHZKMFRW7QF3XUNPIDMR6EAD4N5IU5Q4QBC6KDJ7ZQ6I  SATMJZDRBEXU64QLC5XLU56MF3E7UBTORAE5VGKN6HJIAEMIJIPUTZ2O
+  (1) GBNZ7RWUX7XLKQHCF2ZVTXS3MT6EYSATWUKQBDQDAVLYIH4A5V6UQK6R  SCTVQNNQPBJWSAT73MSVTWPOBWYBUZMLT6FSXQ5K7X2ZX4K7GV2GAEIL
+  ...
+These keys are public and the same for everyone. Never send real funds to them.
+
+Add the fork to the stellar CLI:
+  stellar network add parhelion --rpc-url http://127.0.0.1:8000 --network-passphrase "Parhelion Fork Network ; mainnet"
+
+Listening. Ctrl-C stops the node; its state is not kept.
+getNetwork                        64.3µs
+getLedgerEntries                  493.2µs
+simulateTransaction               308.9ms
+sendTransaction        PENDING    3.7ms
+getTransaction         SUCCESS    482.3µs
+```
+
+It answers `getHealth`, `getNetwork`, `getVersionInfo`, `getLatestLedger`, `getLedgerEntries`,
+`simulateTransaction`, `sendTransaction` and `getTransaction`, and prints one line per call: the
+method, the status its result reports, and the time it took. Its state lives in memory only.
+
+- `--host`, `--port`: where it listens. The default host, `127.0.0.1`, accepts connections from
+  this machine only.
+- `--pin-ledger N`: reproducible runs (below). A second start with the same `N` makes no remote
+  call for the entries already on disk.
+- `--block-time 5s`: also close a ledger at that interval. By default a ledger closes only when a
+  transaction is applied, so tests see the same ledgers on every run.
+- `--rpc-url`: the RPC provider of the forked network. If it is unreachable or limits requests,
+  the node says so at startup.
+- `--verbose`: also print every ledger key fetched from the forked network.
+
+**Dev accounts.** Ten accounts holding 10,000 XLM each exist on the fork from the start, because
+a fresh keypair has no account on mainnet and could not sign anything. The secret key of account
+`i` is the SHA-256 of `parhelion dev account <i>`, so the keys never change and can be hard-coded
+in tests. Anyone can derive them: never send real funds to them.
+
+**Network passphrase.** The fork has a passphrase of its own, so nothing signed for it is valid on
+mainnet. Contract addresses do not change: they are fetched from mainnet as they are. Derive a
+Stellar Asset Contract address with mainnet's passphrase, not the fork's (in the JavaScript SDK,
+`Asset.native().contractId(Networks.PUBLIC)`). `--passphrase mainnet` makes the fork use mainnet's
+passphrase for teams that need it; it prints a warning, because every transaction signed for the
+fork is then valid on mainnet too.
+
 ## `parhelion simulate`
 
 Runs one contract call against a fork of mainnet. Only the ledger entries the call touches are

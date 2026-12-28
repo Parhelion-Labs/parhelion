@@ -17,6 +17,7 @@ repository = "https://github.com/Parhelion-Labs/parhelion"
 [workspace.dependencies]
 parhelion-state = { path = "crates/parhelion-state" }
 parhelion-engine = { path = "crates/parhelion-engine" }
+parhelion-rpc = { path = "crates/parhelion-rpc" }
 
 # Soroban host, pinned exactly as stellar-rpc's preflight pins it (stellar-rpc v30.0.1).
 # `curr` runs the current mainnet protocol, `prev` the one before it. Bump both pairs
@@ -36,6 +37,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+stellar-strkey = "1"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use parhelion_state::disk_cache::DiskCache;
-use parhelion_state::fetcher::Fetcher;
+use parhelion_state::fetcher::{FetchResult, Fetcher};
 use parhelion_state::rpc::RpcClient;
 use parhelion_state::store::{LayeredStore, RemoteSource};
 use serde::{Deserialize, Serialize};
@@ -59,6 +59,11 @@ pub struct ForkOptions {
     pub passphrase: Option<String>,
     /// `None`: a ledger closes only when the fork is told to. `Some(t)`: one also closes every `t`.
     pub block_time: Option<Duration>,
+    /// Starts the fork with the funded [dev accounts](mod@crate::dev_accounts).
+    pub dev_accounts: bool,
+    /// Called with the keys of each call to the remote network, before it is made. Keys a pinned
+    /// ledger serves from disk make no call.
+    pub on_fetch: Option<fn(&[LedgerKey])>,
 }
 
 pub type Remote = Box<dyn RemoteSource + Send + Sync>;
@@ -91,8 +96,15 @@ impl Fork {
     pub async fn connect(options: &ForkOptions) -> Result<Self> {
         let client = RpcClient::new(options.rpc_url.clone());
         let fetcher = Fetcher::spawn(options.rpc_url.clone())?;
+        let fetcher: Remote = match options.on_fetch {
+            Some(on_fetch) => Box::new(Reported {
+                inner: fetcher,
+                on_fetch,
+            }),
+            None => Box::new(fetcher),
+        };
         let (remote, header): (Remote, LedgerHeader) = match options.pin_ledger {
-            None => (Box::new(fetcher), LedgerHeader::fetch(&client).await?),
+            None => (fetcher, LedgerHeader::fetch(&client).await?),
             Some(ledger) => {
                 let cache = DiskCache::open(&options.cache_dir, ledger, fetcher)?;
                 let header = LedgerHeader::pinned(cache.dir(), ledger, &client).await?;
@@ -124,14 +136,18 @@ impl Fork {
             close_time: header.close_time,
         };
         let clock = LedgerClock::new(fork_point, ledger_close(&store)?, options.block_time)?;
-        Ok(Self {
+        let fork = Self {
             store: Rc::new(store),
             clock,
             network_config,
             passphrase,
             fork_point,
             ledger: ledger_info,
-        })
+        };
+        if options.dev_accounts {
+            fork.add_dev_accounts();
+        }
+        Ok(fork)
     }
 
     /// What the host runs with: the network's settings at the clock's current ledger. Its
@@ -143,6 +159,19 @@ impl Fork {
             timestamp: now.timestamp,
             ..self.ledger.clone()
         }
+    }
+}
+
+/// A remote that reports each call to [`ForkOptions::on_fetch`].
+struct Reported<R> {
+    inner: R,
+    on_fetch: fn(&[LedgerKey]),
+}
+
+impl<R: RemoteSource> RemoteSource for Reported<R> {
+    fn fetch(&self, keys: &[LedgerKey]) -> Vec<FetchResult> {
+        (self.on_fetch)(keys);
+        self.inner.fetch(keys)
     }
 }
 
@@ -223,7 +252,32 @@ impl LedgerHeader {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::test_fork;
+
+    #[test]
+    fn a_reported_remote_reports_each_call_before_making_it() {
+        static REPORTED: Mutex<Vec<Vec<LedgerKey>>> = Mutex::new(Vec::new());
+        fn report(keys: &[LedgerKey]) {
+            REPORTED.lock().unwrap().push(keys.to_vec());
+        }
+        struct Empty;
+        impl RemoteSource for Empty {
+            fn fetch(&self, keys: &[LedgerKey]) -> Vec<FetchResult> {
+                keys.iter().map(|_| Ok(None)).collect()
+            }
+        }
+        let remote = Reported {
+            inner: Empty,
+            on_fetch: report,
+        };
+
+        let keys = [test_fork::account_key(1), test_fork::account_key(2)];
+        assert_eq!(remote.fetch(&keys).len(), 2);
+        assert_eq!(*REPORTED.lock().unwrap(), [keys.to_vec()]);
+    }
 
     #[test]
     fn the_fork_passphrase_names_the_forked_network() {

@@ -87,6 +87,8 @@ impl RpcClient {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
     use crate::test_utils::server_returning;
@@ -105,6 +107,24 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, Error::Rpc { code: -32602, .. }), "{error}");
+    }
+
+    #[tokio::test]
+    async fn tells_a_rate_limit_from_other_failures() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        let call = |url| async move {
+            RpcClient::new(url)
+                .call::<_, serde_json::Value>("anyMethod", json!({}))
+                .await
+                .unwrap_err()
+        };
+
+        assert!(call(server.uri()).await.is_rate_limited());
+        assert!(!call("http://127.0.0.1:9".into()).await.is_rate_limited());
     }
 
     #[tokio::test]

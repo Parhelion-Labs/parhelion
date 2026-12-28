@@ -610,6 +610,8 @@ async fn record_the_fixture() {
         cache_dir: fixture_dir(),
         passphrase: None,
         block_time: None,
+        dev_accounts: false,
+        on_fetch: None,
     })
     .await;
 

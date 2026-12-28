@@ -2,12 +2,13 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use parhelion_engine::ForkOptions;
 use parhelion_rpc::{
-    params, spawn_fork, Error, Methods, Server, ServerOptions, Worker, DEFAULT_HOST, DEFAULT_PORT,
-    WORKER_THREAD_NAME,
+    params, spawn_fork, CallRecord, Error, Methods, Server, ServerOptions, Worker, DEFAULT_HOST,
+    DEFAULT_PORT, WORKER_THREAD_NAME,
 };
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
@@ -57,6 +58,10 @@ struct Running {
 }
 
 async fn start() -> Running {
+    start_logging(None).await
+}
+
+async fn start_logging(log: Option<fn(&CallRecord)>) -> Running {
     let worker = Worker::spawn(|| Ok::<_, Infallible>(Stub::default()), methods())
         .await
         .unwrap();
@@ -64,7 +69,10 @@ async fn start() -> Running {
         host: DEFAULT_HOST,
         port: 0,
     };
-    let server = Server::bind(options, worker).await.unwrap();
+    let mut server = Server::bind(options, worker).await.unwrap();
+    if let Some(log) = log {
+        server = server.log_calls(log);
+    }
     let addr: SocketAddr = server.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(server.run(async {
@@ -93,6 +101,36 @@ async fn post(url: &str, body: &str) -> (StatusCode, Value) {
         serde_json::from_str(&text).unwrap()
     };
     (status, value)
+}
+
+#[tokio::test]
+async fn logs_every_call_it_runs() {
+    static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    fn log(call: &CallRecord) {
+        let outcome = match call.outcome {
+            Ok(value) => format!("ok {value}"),
+            Err(error) => format!("error {}", error.code),
+        };
+        LOG.lock()
+            .unwrap()
+            .push(format!("{} {outcome}", call.method));
+    }
+    let server = start_logging(Some(log)).await;
+
+    post(
+        &server.url,
+        r#"[{"jsonrpc":"2.0","id":1,"method":"double","params":{"n":2}},
+            {"jsonrpc":"2.0","method":"count"},
+            {"jsonrpc":"2.0","id":2,"method":"nope"},
+            {"id":3}]"#,
+    )
+    .await;
+
+    // The notification is logged; the invalid request never reaches a method.
+    assert_eq!(
+        *LOG.lock().unwrap(),
+        ["double ok 4", "count ok 1", "nope error -32601"]
+    );
 }
 
 #[tokio::test]
@@ -340,6 +378,8 @@ async fn a_fork_whose_remote_is_unreachable_fails_to_start() {
             cache_dir: dir.path().to_path_buf(),
             passphrase: None,
             block_time: None,
+            dev_accounts: false,
+            on_fetch: None,
         },
         Methods::new(),
     )

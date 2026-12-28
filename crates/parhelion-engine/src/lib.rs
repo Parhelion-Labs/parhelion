@@ -1,6 +1,7 @@
 //! Simulation and execution of Soroban invocations against a Parhelion fork.
 
 pub mod clock;
+pub mod dev_accounts;
 pub mod execute;
 pub mod fork;
 pub mod ledger;
@@ -10,6 +11,7 @@ mod test_fork;
 pub mod transaction;
 
 pub use clock::{ClockError, Ledger, LedgerClock};
+pub use dev_accounts::{dev_accounts, DevAccount, DEV_ACCOUNT_BALANCE, DEV_ACCOUNT_COUNT};
 pub use execute::{EntryChange, Execution, Failure};
 pub use fork::{
     fork_passphrase, Fork, ForkOptions, ForkPoint, MAINNET_PASSPHRASE, TESTNET_PASSPHRASE,
@@ -51,6 +53,18 @@ pub enum Error {
     /// The network would accept this, but the fork cannot run it.
     #[error("{0}")]
     Unsupported(String),
+}
+
+impl Error {
+    /// The remote network's RPC error, if the remote is to blame: unreachable, limiting
+    /// requests, or answering with an error.
+    pub fn remote(&self) -> Option<&parhelion_state::rpc::Error> {
+        match self {
+            Error::Rpc(error) => Some(error),
+            Error::Fetch(parhelion_state::fetcher::FetchError::Remote(error)) => Some(error),
+            _ => None,
+        }
+    }
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

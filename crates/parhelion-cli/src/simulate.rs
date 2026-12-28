@@ -1,13 +1,12 @@
 //! `parhelion simulate`: run one contract call against a forked network and show what it cost.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::ValueEnum;
 use parhelion_engine::xdr::{AccountId, ContractEventBody, LedgerKey, Limits, ScAddress, WriteXdr};
 use parhelion_engine::{invoke_contract, Fork, ForkOptions, Simulation};
 
+use crate::fork::ForkArgs;
 use crate::{args, format};
 
 /// An account that need not exist: fine for calls that require no authorization.
@@ -24,18 +23,8 @@ pub struct Args {
     /// Argument, repeatable, in call order.
     #[arg(long = "arg", value_name = "TYPE:VALUE", long_help = args::SYNTAX)]
     args: Vec<String>,
-    /// Network to fork.
-    #[arg(long, default_value = "mainnet")]
-    fork: Network,
-    /// RPC of the forked network; overrides the default of --fork.
-    #[arg(long)]
-    rpc_url: Option<String>,
-    /// Freeze the state this and later runs see under ledger N (see the README).
-    #[arg(long, value_name = "N")]
-    pin_ledger: Option<u32>,
-    /// Where pinned ledgers are cached.
-    #[arg(long, default_value = ".parhelion/cache")]
-    cache_dir: PathBuf,
+    #[command(flatten)]
+    fork: ForkArgs,
     /// Source account of the transaction (G...).
     #[arg(long, default_value = DEFAULT_SOURCE)]
     source: String,
@@ -44,36 +33,21 @@ pub struct Args {
     verbose: bool,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum Network {
-    Mainnet,
-    Testnet,
-}
-
-impl Network {
-    fn rpc_url(self) -> &'static str {
-        match self {
-            Network::Mainnet => "https://mainnet.sorobanrpc.com",
-            Network::Testnet => "https://soroban-testnet.stellar.org",
-        }
-    }
-}
-
 pub async fn run(args: Args) -> Result<ExitCode> {
     let contract: ScAddress = args.contract.parse().context("--contract")?;
     let source: AccountId = args.source.parse().context("--source")?;
     let call_args = args::parse_all(&args.args)?;
     let host_function = invoke_contract(contract, &args.function, call_args)?;
-    let rpc_url = args
-        .rpc_url
-        .unwrap_or_else(|| args.fork.rpc_url().to_owned());
+    let rpc_url = args.fork.rpc_url();
 
     let fork = Fork::connect(&ForkOptions {
         rpc_url: rpc_url.clone(),
-        pin_ledger: args.pin_ledger,
-        cache_dir: args.cache_dir,
+        pin_ledger: args.fork.pin_ledger,
+        cache_dir: args.fork.cache_dir,
         passphrase: None,
         block_time: None,
+        dev_accounts: false,
+        on_fetch: None,
     })
     .await?;
     let ledger = fork.ledger_info();
@@ -84,7 +58,7 @@ pub async fn run(args: Args) -> Result<ExitCode> {
 
     let simulation = fork.simulate(host_function, &source)?;
     if args.verbose {
-        let source = match args.pin_ledger {
+        let source = match args.fork.pin_ledger {
             Some(ledger) => format!("the cache of ledger {ledger} or {rpc_url}"),
             None => rpc_url,
         };

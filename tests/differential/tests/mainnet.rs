@@ -45,6 +45,8 @@ async fn fresh_fork(cache_dir: &std::path::Path) -> Fork {
         // in a simulation.
         passphrase: None,
         block_time: None,
+        dev_accounts: false,
+        on_fetch: None,
     })
     .await
     .unwrap()
