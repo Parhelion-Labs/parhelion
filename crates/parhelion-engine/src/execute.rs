@@ -264,7 +264,7 @@ impl Fork {
 }
 
 /// `None` for entries without a TTL.
-fn durability(key: &LedgerKey) -> Option<ContractDataDurability> {
+pub(crate) fn durability(key: &LedgerKey) -> Option<ContractDataDurability> {
     match key {
         LedgerKey::ContractData(data) => Some(data.durability),
         LedgerKey::ContractCode(_) => Some(ContractDataDurability::Persistent),

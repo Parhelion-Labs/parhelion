@@ -5,6 +5,9 @@
 //! number, the fee and the signatures, charges the fee, bumps the sequence number, and records a
 //! `TransactionResult` and `TransactionMeta` that clients decode.
 //!
+//! The host has no code for `RestoreFootprint` and `ExtendFootprintTtl`, which stellar-core
+//! applies itself, so this module applies them too. Both change TTLs only, never an entry's data.
+//!
 //! The fork keeps the network's rules with two simplifications: the declared fee is charged in
 //! full, with no refund of unused resources, and only signatures by ed25519 keys and hash(x)
 //! signers count.
@@ -15,18 +18,19 @@ use sha2::{Digest, Sha256};
 use soroban_env_host_curr::xdr::{ScErrorCode, ScErrorType};
 
 use crate::clock::Ledger;
-use crate::execute::{EntryChange, Failure};
+use crate::execute::{durability, EntryChange, Failure};
 use crate::ledger::BASE_FEE;
 use crate::xdr::{
     AccountEntry, AccountEntryExt, AccountEntryExtensionV1Ext, AccountEntryExtensionV2Ext,
-    AccountId, DecoratedSignature, ExtensionPoint, Hash, InvokeHostFunctionResult,
+    AccountId, ContractDataDurability, ContractEvent, DecoratedSignature, DiagnosticEvent,
+    ExtendFootprintTtlResult, ExtensionPoint, Hash, InvokeHostFunctionOp, InvokeHostFunctionResult,
     InvokeHostFunctionSuccessPreImage, LedgerEntry, LedgerEntryChange, LedgerEntryData,
-    LedgerEntryExt, LedgerKey, LedgerKeyAccount, LedgerKeyTtl, Limits, Operation, OperationBody,
-    OperationMetaV2, OperationResult, OperationResultTr, Preconditions, PublicKey, SignerKey,
-    SorobanTransactionData, SorobanTransactionMetaExt, SorobanTransactionMetaV2, Transaction,
-    TransactionEnvelope, TransactionExt, TransactionMeta, TransactionMetaV4, TransactionResult,
-    TransactionResultExt, TransactionResultResult, TransactionSignaturePayload,
-    TransactionSignaturePayloadTaggedTransaction, TtlEntry, WriteXdr,
+    LedgerEntryExt, LedgerFootprint, LedgerKey, LedgerKeyAccount, LedgerKeyTtl, Limits, Operation,
+    OperationBody, OperationMetaV2, OperationResult, OperationResultTr, Preconditions, PublicKey,
+    RestoreFootprintResult, ScVal, SignerKey, SorobanTransactionData, SorobanTransactionMetaExt,
+    SorobanTransactionMetaV2, Transaction, TransactionEnvelope, TransactionExt, TransactionMeta,
+    TransactionMetaV4, TransactionResult, TransactionResultExt, TransactionResultResult,
+    TransactionSignaturePayload, TransactionSignaturePayloadTaggedTransaction, TtlEntry, WriteXdr,
 };
 use crate::{Error, Fork, Result};
 
@@ -52,6 +56,26 @@ pub struct Applied {
 impl Applied {
     pub fn succeeded(&self) -> bool {
         matches!(self.result.result, TransactionResultResult::TxSuccess(_))
+    }
+}
+
+/// What the operation did.
+struct OperationOutcome {
+    result: OperationResultTr,
+    /// What it changed and the events it emitted; `None` when it failed.
+    meta: Option<OperationMetaV2>,
+    return_value: Option<ScVal>,
+    diagnostic_events: Vec<DiagnosticEvent>,
+}
+
+impl OperationOutcome {
+    fn failed(result: OperationResultTr, diagnostic_events: Vec<DiagnosticEvent>) -> Self {
+        Self {
+            result,
+            meta: None,
+            return_value: None,
+            diagnostic_events,
+        }
     }
 }
 
@@ -155,6 +179,15 @@ impl Fork {
                 vec![OperationResult::OpBadAuth].try_into()?,
             ));
         }
+        if let Some(result) = malformed(
+            operation,
+            &data.resources.footprint,
+            self.ledger.max_entry_ttl,
+        ) {
+            return rejected(TransactionResultResult::TxFailed(
+                vec![OperationResult::OpInner(result)].try_into()?,
+            ));
+        }
         if !signers.all_used() {
             return rejected(TransactionResultResult::TxBadAuthExtra);
         }
@@ -182,12 +215,6 @@ impl Fork {
         operation_source: &AccountId,
         hash: [u8; 32],
     ) -> Result<Outcome> {
-        let OperationBody::InvokeHostFunction(invoke) = &operation.body else {
-            return Err(Error::Unsupported(format!(
-                "applying {} is not supported yet",
-                operation.body.name()
-            )));
-        };
         // Loaded before anything is written, so a remote failure leaves the fork untouched.
         self.store.prefetch_footprint(&data.resources.footprint)?;
 
@@ -212,47 +239,29 @@ impl Fork {
         self.store
             .write_local(key.clone(), Some((bumped.clone(), None)));
 
-        let execution = match self.execute(
-            &invoke.host_function,
-            data,
-            &invoke.auth,
-            operation_source,
-            hash,
-        ) {
-            Ok(execution) => execution,
+        let outcome = match &operation.body {
+            OperationBody::InvokeHostFunction(invoke) => {
+                self.invoke(invoke, data, operation_source, hash, ledger.sequence)
+            }
+            OperationBody::RestoreFootprint(_) => self.restore(data, ledger.sequence),
+            OperationBody::ExtendFootprintTtl(extend) => {
+                self.extend(data, extend.extend_to, ledger.sequence)
+            }
+            _ => unreachable!("submit refuses every other operation"),
+        };
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
             Err(error) => {
                 self.store.write_local(key, original);
                 return Err(error);
             }
         };
 
-        let (operation_result, operations, return_value) = match &execution.result {
-            Ok(value) => {
-                let preimage = InvokeHostFunctionSuccessPreImage {
-                    return_value: value.clone(),
-                    events: execution.contract_events.clone().try_into()?,
-                };
-                let digest = Sha256::digest(preimage.to_xdr(Limits::none())?);
-                let operation = OperationMetaV2 {
-                    ext: ExtensionPoint::V0,
-                    changes: meta_changes(&execution.changes, ledger.sequence)?.try_into()?,
-                    events: execution.contract_events.clone().try_into()?,
-                };
-                (
-                    InvokeHostFunctionResult::Success(Hash(digest.into())),
-                    vec![operation],
-                    Some(value.clone()),
-                )
-            }
-            Err(failure) => (invoke_failure(failure), Vec::new(), None),
-        };
-        let results = vec![OperationResult::OpInner(
-            OperationResultTr::InvokeHostFunction(operation_result),
-        )]
-        .try_into()?;
+        let succeeded = outcome.meta.is_some();
+        let results = vec![OperationResult::OpInner(outcome.result)].try_into()?;
         let result = transaction_result(
             transaction,
-            if execution.result.is_ok() {
+            if succeeded {
                 TransactionResultResult::TxSuccess(results)
             } else {
                 TransactionResultResult::TxFailed(results)
@@ -265,20 +274,149 @@ impl Fork {
                 LedgerEntryChange::Updated(bumped),
             ]
             .try_into()?,
-            operations: operations.try_into()?,
+            operations: outcome.meta.into_iter().collect::<Vec<_>>().try_into()?,
             tx_changes_after: Default::default(),
             soroban_meta: Some(SorobanTransactionMetaV2 {
                 ext: SorobanTransactionMetaExt::V0,
-                return_value,
+                return_value: outcome.return_value,
             }),
             events: Default::default(),
-            diagnostic_events: execution.diagnostic_events.try_into()?,
+            diagnostic_events: outcome.diagnostic_events.try_into()?,
         });
         Ok(Outcome::Applied(Box::new(Applied {
             ledger,
             result,
             meta,
         })))
+    }
+
+    fn invoke(
+        &self,
+        invoke: &InvokeHostFunctionOp,
+        data: &SorobanTransactionData,
+        source: &AccountId,
+        hash: [u8; 32],
+        ledger: u32,
+    ) -> Result<OperationOutcome> {
+        let execution = self.execute(&invoke.host_function, data, &invoke.auth, source, hash)?;
+        let value = match execution.result {
+            Ok(value) => value,
+            Err(failure) => {
+                return Ok(OperationOutcome::failed(
+                    OperationResultTr::InvokeHostFunction(invoke_failure(&failure)),
+                    execution.diagnostic_events,
+                ))
+            }
+        };
+        let preimage = InvokeHostFunctionSuccessPreImage {
+            return_value: value.clone(),
+            events: execution.contract_events.clone().try_into()?,
+        };
+        let digest = Sha256::digest(preimage.to_xdr(Limits::none())?);
+        Ok(OperationOutcome {
+            result: OperationResultTr::InvokeHostFunction(InvokeHostFunctionResult::Success(Hash(
+                digest.into(),
+            ))),
+            meta: Some(operation_meta(
+                &execution.changes,
+                execution.contract_events,
+                ledger,
+            )?),
+            return_value: Some(value),
+            diagnostic_events: execution.diagnostic_events,
+        })
+    }
+
+    /// Makes each archived entry of the read-write footprint live for the minimum persistent
+    /// TTL, counting the current ledger. Live and missing entries are left alone.
+    fn restore(&self, data: &SorobanTransactionData, ledger: u32) -> Result<OperationOutcome> {
+        let live_until = self
+            .ledger_info()
+            .min_live_until_ledger_checked(ContractDataDurability::Persistent)
+            .ok_or_else(|| Error::Execution(anyhow::anyhow!("the restored TTL overflows")))?;
+        let keys = data.resources.footprint.read_write.to_vec();
+        let mut changes = Vec::new();
+        let mut bytes = 0u32;
+        for (key, entry) in keys.iter().zip(self.store.entries(&keys)?) {
+            let Some((entry, ttl)) = entry else {
+                continue;
+            };
+            if ttl.is_some_and(|ttl| ttl >= ledger) {
+                continue;
+            }
+            let size = entry.to_xdr(Limits::none())?.len();
+            bytes = bytes.saturating_add(u32::try_from(size).unwrap_or(u32::MAX));
+            changes.push(EntryChange {
+                key: key.clone(),
+                before: Some((entry.clone(), ttl)),
+                after: Some((entry, Some(live_until))),
+                restored: true,
+            });
+        }
+        // A restored entry is read from the archive and written back, so it counts against both.
+        let resources = &data.resources;
+        if bytes > resources.disk_read_bytes || bytes > resources.write_bytes {
+            return Ok(OperationOutcome::failed(
+                OperationResultTr::RestoreFootprint(RestoreFootprintResult::ResourceLimitExceeded),
+                Vec::new(),
+            ));
+        }
+        self.write_ttls(
+            changes,
+            ledger,
+            OperationResultTr::RestoreFootprint(RestoreFootprintResult::Success),
+        )
+    }
+
+    /// Raises the TTL of each live entry of the read-only footprint to `extend_to` ledgers from
+    /// now, when that is higher. Like stellar-core, archived and missing entries are skipped
+    /// rather than failing the operation: an archived entry has to be restored first.
+    fn extend(
+        &self,
+        data: &SorobanTransactionData,
+        extend_to: u32,
+        ledger: u32,
+    ) -> Result<OperationOutcome> {
+        let live_until = ledger.saturating_add(extend_to);
+        let keys = data.resources.footprint.read_only.to_vec();
+        let mut changes = Vec::new();
+        for (key, entry) in keys.iter().zip(self.store.entries(&keys)?) {
+            let Some((entry, Some(ttl))) = entry else {
+                continue;
+            };
+            if ttl < ledger || ttl >= live_until {
+                continue;
+            }
+            changes.push(EntryChange {
+                key: key.clone(),
+                before: Some((entry.clone(), Some(ttl))),
+                after: Some((entry, Some(live_until))),
+                restored: false,
+            });
+        }
+        self.write_ttls(
+            changes,
+            ledger,
+            OperationResultTr::ExtendFootprintTtl(ExtendFootprintTtlResult::Success),
+        )
+    }
+
+    fn write_ttls(
+        &self,
+        changes: Vec<EntryChange>,
+        ledger: u32,
+        result: OperationResultTr,
+    ) -> Result<OperationOutcome> {
+        let meta = operation_meta(&changes, Vec::new(), ledger)?;
+        for change in changes {
+            self.store.write_local(change.key, change.after);
+        }
+        Ok(OperationOutcome {
+            result,
+            meta: Some(meta),
+            return_value: None,
+            diagnostic_events: Vec::new(),
+        })
     }
 
     fn account(&self, id: &AccountId) -> Result<Option<AccountEntry>> {
@@ -301,6 +439,40 @@ fn check_supported(body: &OperationBody) -> Result<()> {
              RestoreFootprint operation",
             other.name()
         ))),
+    }
+}
+
+/// The footprint checks stellar-core makes before it accepts a TTL operation. An invocation's
+/// footprint is checked by the host as it runs.
+fn malformed(
+    operation: &Operation,
+    footprint: &LedgerFootprint,
+    max_entry_ttl: u32,
+) -> Option<OperationResultTr> {
+    match &operation.body {
+        OperationBody::RestoreFootprint(_) => {
+            // Only persistent entries are archived; a temporary entry is deleted instead.
+            let persistent = footprint
+                .read_write
+                .iter()
+                .all(|key| durability(key) == Some(ContractDataDurability::Persistent));
+            (!footprint.read_only.is_empty() || !persistent).then_some(
+                OperationResultTr::RestoreFootprint(RestoreFootprintResult::Malformed),
+            )
+        }
+        OperationBody::ExtendFootprintTtl(extend) => {
+            let with_ttl = footprint
+                .read_only
+                .iter()
+                .all(|key| durability(key).is_some());
+            (!footprint.read_write.is_empty()
+                || !with_ttl
+                || extend.extend_to > max_entry_ttl.saturating_sub(1))
+            .then_some(OperationResultTr::ExtendFootprintTtl(
+                ExtendFootprintTtlResult::Malformed,
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -475,6 +647,18 @@ fn transaction_result(
     }
 }
 
+fn operation_meta(
+    changes: &[EntryChange],
+    events: Vec<ContractEvent>,
+    ledger: u32,
+) -> Result<OperationMetaV2> {
+    Ok(OperationMetaV2 {
+        ext: ExtensionPoint::V0,
+        changes: meta_changes(changes, ledger)?.try_into()?,
+        events: events.try_into()?,
+    })
+}
+
 /// Meta for what the operation changed: the state before and the value after, with the TTL of
 /// a Soroban entry as an entry of its own.
 fn meta_changes(changes: &[EntryChange], ledger: u32) -> Result<Vec<LedgerEntryChange>> {
@@ -578,14 +762,15 @@ mod tests {
     use super::*;
     use crate::fork::MAINNET_PASSPHRASE;
     use crate::test_fork::{
-        account_entry, account_id, balance, deploy_ledger_contract, native_asset, signing_key,
-        transfer, ALICE, BALANCE, BOB, LEDGER,
+        account_entry, account_id, balance, contract_data, deploy_ledger_contract, native_asset,
+        signing_key, transfer, ALICE, BALANCE, BOB, LEDGER,
     };
     use crate::xdr::{
-        FeeBumpTransaction, FeeBumpTransactionEnvelope, FeeBumpTransactionExt,
-        FeeBumpTransactionInnerTx, HostFunction, InvokeHostFunctionOp, Memo, MuxedAccount,
-        PaymentOp, ReadXdr, ScAddress, ScVal, SequenceNumber, SignatureHint, TimeBounds, TimePoint,
-        TransactionV1Envelope, Uint256,
+        ExtendFootprintTtlOp, FeeBumpTransaction, FeeBumpTransactionEnvelope,
+        FeeBumpTransactionExt, FeeBumpTransactionInnerTx, HostFunction, LedgerKeyContractData,
+        Memo, MuxedAccount, PaymentOp, ReadXdr, RestoreFootprintOp, ScAddress, SequenceNumber,
+        SignatureHint, SorobanTransactionDataExt, TimeBounds, TimePoint, TransactionV1Envelope,
+        Uint256,
     };
 
     /// Alice's transfer to Bob as a client builds it.
@@ -593,13 +778,41 @@ mod tests {
         invoke_transaction(fork, transfer(contract, amount))
     }
 
-    /// A call from Alice as a client builds it: simulated, at Alice's next sequence number, with
-    /// the simulated resource fee plus the base fee.
+    /// A call from Alice as a client builds it, from a simulation.
     fn invoke_transaction(fork: &Fork, host_function: HostFunction) -> Transaction {
         let simulation = fork
             .simulate(host_function.clone(), &account_id(ALICE))
             .unwrap();
-        let data = simulation.transaction_data().unwrap().clone();
+        let body = OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+            host_function,
+            auth: simulation.result.auth.clone().try_into().unwrap(),
+        });
+        alice_transaction(fork, body, simulation.transaction_data().unwrap().clone())
+    }
+
+    fn restore_transaction(fork: &Fork, keys: &[LedgerKey]) -> Transaction {
+        let body = OperationBody::RestoreFootprint(RestoreFootprintOp {
+            ext: ExtensionPoint::V0,
+        });
+        alice_transaction(fork, body, fork.simulate_restore(keys).unwrap())
+    }
+
+    fn extend_transaction(fork: &Fork, keys: &[LedgerKey], extend_to: u32) -> Transaction {
+        let body = OperationBody::ExtendFootprintTtl(ExtendFootprintTtlOp {
+            ext: ExtensionPoint::V0,
+            extend_to,
+        });
+        let simulation = fork.simulate_extend_ttl(keys, extend_to).unwrap();
+        alice_transaction(fork, body, simulation.transaction_data)
+    }
+
+    /// Alice's operation `body` at her next sequence number, with the resource fee of `data`
+    /// plus the base fee.
+    fn alice_transaction(
+        fork: &Fork,
+        body: OperationBody,
+        data: SorobanTransactionData,
+    ) -> Transaction {
         Transaction {
             source_account: MuxedAccount::from(account_id(ALICE)),
             fee: u32::try_from(data.resource_fee).unwrap() + BASE_FEE,
@@ -608,14 +821,72 @@ mod tests {
             memo: Memo::None,
             operations: vec![Operation {
                 source_account: None,
-                body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
-                    host_function,
-                    auth: simulation.result.auth.try_into().unwrap(),
-                }),
+                body,
             }]
             .try_into()
             .unwrap(),
             ext: TransactionExt::V1(data),
+        }
+    }
+
+    fn footprint(transaction: &mut Transaction) -> &mut LedgerFootprint {
+        let TransactionExt::V1(data) = &mut transaction.ext else {
+            unreachable!();
+        };
+        &mut data.resources.footprint
+    }
+
+    fn add_read_only(transaction: &mut Transaction, key: LedgerKey) {
+        let footprint = footprint(transaction);
+        let mut keys = footprint.read_only.to_vec();
+        keys.push(key);
+        footprint.read_only = keys.try_into().unwrap();
+    }
+
+    fn add_read_write(transaction: &mut Transaction, key: LedgerKey) {
+        let footprint = footprint(transaction);
+        let mut keys = footprint.read_write.to_vec();
+        keys.push(key);
+        footprint.read_write = keys.try_into().unwrap();
+    }
+
+    fn stored(fork: &Fork, key: &LedgerKey) -> Entry {
+        fork.store
+            .entries(std::slice::from_ref(key))
+            .unwrap()
+            .remove(0)
+            .unwrap()
+    }
+
+    fn ttl(fork: &Fork, key: &LedgerKey) -> Option<u32> {
+        stored(fork, key).1
+    }
+
+    fn operation_result(applied: &Applied) -> &OperationResultTr {
+        let (TransactionResultResult::TxSuccess(results)
+        | TransactionResultResult::TxFailed(results)) = &applied.result.result
+        else {
+            panic!("{:?}", applied.result);
+        };
+        let [OperationResult::OpInner(result)] = results.as_slice() else {
+            panic!("{results:?}");
+        };
+        result
+    }
+
+    fn operation_changes(applied: &Applied) -> Vec<LedgerEntryChange> {
+        let TransactionMeta::V4(meta) = &applied.meta else {
+            panic!("{:?}", applied.meta);
+        };
+        meta.operations[0].changes.to_vec()
+    }
+
+    /// The entries an invocation would restore, as its simulation reports them.
+    fn archived_entries(fork: &Fork, host_function: HostFunction) -> Vec<u32> {
+        let simulation = fork.simulate(host_function, &account_id(ALICE)).unwrap();
+        match &simulation.transaction_data().unwrap().ext {
+            SorobanTransactionDataExt::V1(ext) => ext.archived_soroban_entries.to_vec(),
+            SorobanTransactionDataExt::V0 => Vec::new(),
         }
     }
 
@@ -907,5 +1178,185 @@ mod tests {
         let error = fork.submit(&envelope).unwrap_err();
 
         assert!(error.to_string().contains("fee bump"), "{error}");
+    }
+
+    #[test]
+    fn an_archived_entry_is_live_after_a_restore_with_the_minimum_ttl() {
+        let (fork, _, _) = native_asset();
+        let archived = contract_data(&fork, 1, ContractDataDurability::Persistent, LEDGER - 1);
+        let live = contract_data(&fork, 2, ContractDataDurability::Persistent, LEDGER + 50);
+        let mut transaction = restore_transaction(&fork, std::slice::from_ref(&archived));
+        add_read_write(&mut transaction, live.clone());
+        let (entry, _) = stored(&fork, &archived);
+
+        let applied = applied(fork.submit(&signed_by_alice(&fork, transaction)).unwrap());
+
+        assert!(applied.succeeded(), "{:?}", applied.result);
+        assert_eq!(
+            operation_result(&applied),
+            &OperationResultTr::RestoreFootprint(RestoreFootprintResult::Success)
+        );
+        let restored_until = LEDGER + 1 + fork.ledger.min_persistent_entry_ttl - 1;
+        assert_eq!(
+            stored(&fork, &archived),
+            (entry.clone(), Some(restored_until))
+        );
+        assert_eq!(
+            ttl(&fork, &live),
+            Some(LEDGER + 50),
+            "a live entry is left alone"
+        );
+        assert_eq!(
+            operation_changes(&applied),
+            [
+                LedgerEntryChange::Restored(entry),
+                LedgerEntryChange::Restored(ttl_entry(
+                    &ttl_key(&archived).unwrap(),
+                    restored_until,
+                    LEDGER + 1
+                )),
+            ]
+        );
+        assert_eq!(account_entry(&fork, ALICE).seq_num.0, 2);
+    }
+
+    #[test]
+    fn after_a_restore_an_invocation_no_longer_restores_the_entry() {
+        let (fork, _, contract) = native_asset();
+        let instance = LedgerKey::ContractData(LedgerKeyContractData {
+            contract: contract.clone(),
+            key: ScVal::LedgerKeyContractInstance,
+            durability: ContractDataDurability::Persistent,
+        });
+        let (entry, _) = stored(&fork, &instance);
+        fork.store
+            .write_local(instance.clone(), Some((entry, Some(LEDGER - 1))));
+        assert!(!archived_entries(&fork, transfer(&contract, 1)).is_empty());
+        let restore = restore_transaction(&fork, std::slice::from_ref(&instance));
+
+        assert!(applied(fork.submit(&signed_by_alice(&fork, restore)).unwrap()).succeeded());
+
+        assert!(archived_entries(&fork, transfer(&contract, 1)).is_empty());
+        let transfer = transfer_transaction(&fork, &contract, 1);
+        assert!(applied(fork.submit(&signed_by_alice(&fork, transfer)).unwrap()).succeeded());
+    }
+
+    #[test]
+    fn restoring_a_temporary_entry_is_rejected_as_malformed() {
+        let (fork, _, _) = native_asset();
+        let archived = contract_data(&fork, 1, ContractDataDurability::Persistent, LEDGER - 1);
+        let temporary = contract_data(&fork, 2, ContractDataDurability::Temporary, LEDGER - 1);
+        let mut transaction = restore_transaction(&fork, &[archived]);
+        add_read_write(&mut transaction, temporary.clone());
+
+        assert_rejected(
+            &fork,
+            &signed_by_alice(&fork, transaction),
+            TransactionResultResult::TxFailed(
+                vec![OperationResult::OpInner(
+                    OperationResultTr::RestoreFootprint(RestoreFootprintResult::Malformed),
+                )]
+                .try_into()
+                .unwrap(),
+            ),
+        );
+        assert_eq!(ttl(&fork, &temporary), Some(LEDGER - 1));
+    }
+
+    #[test]
+    fn a_restore_short_of_read_bytes_fails_and_still_charges_the_fee() {
+        let (fork, _, _) = native_asset();
+        let archived = contract_data(&fork, 1, ContractDataDurability::Persistent, LEDGER - 1);
+        let mut transaction = restore_transaction(&fork, std::slice::from_ref(&archived));
+        let TransactionExt::V1(data) = &mut transaction.ext else {
+            unreachable!();
+        };
+        data.resources.disk_read_bytes -= 1;
+        let fee = i64::from(transaction.fee);
+
+        let applied = applied(fork.submit(&signed_by_alice(&fork, transaction)).unwrap());
+
+        assert_eq!(
+            operation_result(&applied),
+            &OperationResultTr::RestoreFootprint(RestoreFootprintResult::ResourceLimitExceeded)
+        );
+        assert!(!applied.succeeded());
+        assert_eq!(ttl(&fork, &archived), Some(LEDGER - 1));
+        assert_eq!(balance(&fork, ALICE), BALANCE - fee);
+        assert_eq!(account_entry(&fork, ALICE).seq_num.0, 2);
+    }
+
+    #[test]
+    fn an_extend_raises_a_ttl_and_never_lowers_one() {
+        let (fork, _, _) = native_asset();
+        let short = contract_data(&fork, 1, ContractDataDurability::Persistent, LEDGER + 10);
+        let long = contract_data(
+            &fork,
+            2,
+            ContractDataDurability::Temporary,
+            LEDGER + 500_000,
+        );
+        let mut transaction = extend_transaction(&fork, std::slice::from_ref(&short), 10_000);
+        add_read_only(&mut transaction, long.clone());
+        let (entry, _) = stored(&fork, &short);
+
+        let applied = applied(fork.submit(&signed_by_alice(&fork, transaction)).unwrap());
+
+        assert_eq!(
+            operation_result(&applied),
+            &OperationResultTr::ExtendFootprintTtl(ExtendFootprintTtlResult::Success)
+        );
+        assert_eq!(
+            stored(&fork, &short),
+            (entry.clone(), Some(LEDGER + 1 + 10_000))
+        );
+        assert_eq!(ttl(&fork, &long), Some(LEDGER + 500_000));
+        let ttl_key = ttl_key(&short).unwrap();
+        assert_eq!(
+            operation_changes(&applied),
+            [
+                LedgerEntryChange::State(ttl_entry(&ttl_key, LEDGER + 10, 1)),
+                LedgerEntryChange::Updated(ttl_entry(&ttl_key, LEDGER + 1 + 10_000, LEDGER + 1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_extend_skips_an_archived_entry_as_the_network_does() {
+        let (fork, _, _) = native_asset();
+        let live = contract_data(&fork, 1, ContractDataDurability::Persistent, LEDGER + 10);
+        let archived = contract_data(&fork, 2, ContractDataDurability::Persistent, LEDGER - 1);
+        let mut transaction = extend_transaction(&fork, std::slice::from_ref(&live), 10_000);
+        add_read_only(&mut transaction, archived.clone());
+
+        let applied = applied(fork.submit(&signed_by_alice(&fork, transaction)).unwrap());
+
+        assert!(applied.succeeded(), "{:?}", applied.result);
+        assert_eq!(ttl(&fork, &live), Some(LEDGER + 1 + 10_000));
+        assert_eq!(ttl(&fork, &archived), Some(LEDGER - 1));
+    }
+
+    #[test]
+    fn an_extend_past_the_maximum_ttl_is_rejected_as_malformed() {
+        let (fork, _, _) = native_asset();
+        let live = contract_data(&fork, 1, ContractDataDurability::Persistent, LEDGER + 10);
+        let simulation = fork.simulate_extend_ttl(&[live], 10_000).unwrap();
+        let body = OperationBody::ExtendFootprintTtl(ExtendFootprintTtlOp {
+            ext: ExtensionPoint::V0,
+            extend_to: fork.ledger.max_entry_ttl,
+        });
+        let transaction = alice_transaction(&fork, body, simulation.transaction_data);
+
+        assert_rejected(
+            &fork,
+            &signed_by_alice(&fork, transaction),
+            TransactionResultResult::TxFailed(
+                vec![OperationResult::OpInner(
+                    OperationResultTr::ExtendFootprintTtl(ExtendFootprintTtlResult::Malformed),
+                )]
+                .try_into()
+                .unwrap(),
+            ),
+        );
     }
 }

@@ -219,6 +219,30 @@ pub(crate) const ALICE: u8 = 1;
 pub(crate) const BOB: u8 = 2;
 pub(crate) const BALANCE: i64 = 1_000_000_000;
 
+/// A contract data entry `id` stored locally, live until `live_until`; returns its key.
+pub(crate) fn contract_data(
+    fork: &Fork,
+    id: u32,
+    durability: ContractDataDurability,
+    live_until: u32,
+) -> LedgerKey {
+    let entry = LedgerEntry {
+        last_modified_ledger_seq: 1,
+        data: LedgerEntryData::ContractData(ContractDataEntry {
+            ext: ExtensionPoint::V0,
+            contract: ScAddress::Contract(ContractId(Hash([1; 32]))),
+            key: ScVal::U32(id),
+            durability,
+            val: ScVal::U32(id),
+        }),
+        ext: LedgerEntryExt::V0,
+    };
+    let key = entry.to_key();
+    fork.store
+        .write_local(key.clone(), Some((entry, Some(live_until))));
+    key
+}
+
 /// The key of test account `byte`.
 pub(crate) fn signing_key(byte: u8) -> SigningKey {
     SigningKey::from_bytes(&[byte; 32])

@@ -7,12 +7,13 @@ use std::str::FromStr;
 
 use ed25519_dalek::{Signer, SigningKey};
 use parhelion_engine::xdr::{
-    AccountEntry, AccountId, ContractDataDurability, DecoratedSignature, Hash, Int128Parts,
-    InvokeHostFunctionOp, LedgerEntry, LedgerEntryData, LedgerEntryExt, LedgerKey,
-    LedgerKeyAccount, LedgerKeyContractData, Limits, Memo, MuxedAccount, Operation, OperationBody,
-    Preconditions, PublicKey, ScAddress, ScVal, SequenceNumber, SignatureHint, Transaction,
-    TransactionEnvelope, TransactionExt, TransactionMeta, TransactionSignaturePayload,
-    TransactionSignaturePayloadTaggedTransaction, TransactionV1Envelope, Uint256, WriteXdr,
+    AccountEntry, AccountId, ContractDataDurability, DecoratedSignature, ExtendFootprintTtlOp,
+    ExtensionPoint, Hash, Int128Parts, InvokeHostFunctionOp, LedgerEntry, LedgerEntryData,
+    LedgerEntryExt, LedgerKey, LedgerKeyAccount, LedgerKeyContractData, Limits, Memo, MuxedAccount,
+    Operation, OperationBody, Preconditions, PublicKey, ScAddress, ScVal, SequenceNumber,
+    SignatureHint, SorobanTransactionData, Transaction, TransactionEnvelope, TransactionExt,
+    TransactionMeta, TransactionSignaturePayload, TransactionSignaturePayloadTaggedTransaction,
+    TransactionV1Envelope, Uint256, WriteXdr,
 };
 use parhelion_engine::{invoke_contract, Fork, ForkOptions, Outcome, MAINNET_PASSPHRASE};
 use sha2::{Digest, Sha256};
@@ -186,15 +187,12 @@ async fn executes_a_mainnet_xlm_transfer_locally() {
     assert_eq!(balance(&fork), before + 1234);
 }
 
-#[tokio::test]
-#[ignore = "needs network access to a mainnet RPC"]
-async fn applies_a_signed_xlm_transfer_from_a_local_account() {
-    let dir = tempfile::tempdir().unwrap();
-    let fork = Fork::connect(&options(None, dir.path())).await.unwrap();
+/// An account only the fork knows, funded with 100 XLM at sequence number 1, and its key.
+fn local_account(fork: &Fork) -> (SigningKey, AccountId) {
     let key = SigningKey::from_bytes(&[7; 32]);
-    let public = key.verifying_key().to_bytes();
-    let source = AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(public)));
-    // An account only the fork knows, funded with 100 XLM.
+    let source = AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(
+        key.verifying_key().to_bytes(),
+    )));
     let account = LedgerEntry {
         last_modified_ledger_seq: 0,
         data: LedgerEntryData::Account(AccountEntry {
@@ -215,6 +213,55 @@ async fn applies_a_signed_xlm_transfer_from_a_local_account() {
         account_id: source.clone(),
     });
     fork.store.write_local(account_key, Some((account, None)));
+    (key, source)
+}
+
+/// `body` from `key`'s account at sequence number `seq`, paying the resource fee of `data`
+/// plus the base fee, signed for the fork.
+fn signed(
+    fork: &Fork,
+    key: &SigningKey,
+    seq: i64,
+    body: OperationBody,
+    data: SorobanTransactionData,
+) -> TransactionEnvelope {
+    let public = key.verifying_key().to_bytes();
+    let transaction = Transaction {
+        source_account: MuxedAccount::Ed25519(Uint256(public)),
+        fee: u32::try_from(data.resource_fee).unwrap() + 100,
+        seq_num: SequenceNumber(seq),
+        cond: Preconditions::None,
+        memo: Memo::None,
+        operations: vec![Operation {
+            source_account: None,
+            body,
+        }]
+        .try_into()
+        .unwrap(),
+        ext: TransactionExt::V1(data),
+    };
+    let payload = TransactionSignaturePayload {
+        network_id: Hash(fork.ledger_info().network_id),
+        tagged_transaction: TransactionSignaturePayloadTaggedTransaction::Tx(transaction.clone()),
+    };
+    let hash = Sha256::digest(payload.to_xdr(Limits::none()).unwrap());
+    TransactionEnvelope::Tx(TransactionV1Envelope {
+        tx: transaction,
+        signatures: vec![DecoratedSignature {
+            hint: SignatureHint(public[28..].try_into().unwrap()),
+            signature: key.sign(&hash).to_bytes().to_vec().try_into().unwrap(),
+        }]
+        .try_into()
+        .unwrap(),
+    })
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn applies_a_signed_xlm_transfer_from_a_local_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let fork = Fork::connect(&options(None, dir.path())).await.unwrap();
+    let (key, source) = local_account(&fork);
     let transfer = invoke_contract(
         ScAddress::from_str(XLM_SAC).unwrap(),
         "transfer",
@@ -226,38 +273,12 @@ async fn applies_a_signed_xlm_transfer_from_a_local_account() {
     )
     .unwrap();
     let simulation = fork.simulate(transfer.clone(), &source).unwrap();
-    let data = simulation.transaction_data().unwrap().clone();
-    let transaction = Transaction {
-        source_account: MuxedAccount::Ed25519(Uint256(public)),
-        fee: u32::try_from(data.resource_fee).unwrap() + 100,
-        seq_num: SequenceNumber(2),
-        cond: Preconditions::None,
-        memo: Memo::None,
-        operations: vec![Operation {
-            source_account: None,
-            body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
-                host_function: transfer,
-                auth: simulation.result.auth.clone().try_into().unwrap(),
-            }),
-        }]
-        .try_into()
-        .unwrap(),
-        ext: TransactionExt::V1(data),
-    };
-    let payload = TransactionSignaturePayload {
-        network_id: Hash(fork.ledger_info().network_id),
-        tagged_transaction: TransactionSignaturePayloadTaggedTransaction::Tx(transaction.clone()),
-    };
-    let hash = Sha256::digest(payload.to_xdr(Limits::none()).unwrap());
-    let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
-        tx: transaction,
-        signatures: vec![DecoratedSignature {
-            hint: SignatureHint(public[28..].try_into().unwrap()),
-            signature: key.sign(&hash).to_bytes().to_vec().try_into().unwrap(),
-        }]
-        .try_into()
-        .unwrap(),
+    let body = OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+        host_function: transfer,
+        auth: simulation.result.auth.clone().try_into().unwrap(),
     });
+    let data = simulation.transaction_data().unwrap().clone();
+    let envelope = signed(&fork, &key, 2, body, data);
     let ledger = fork.clock.now().sequence;
 
     let Outcome::Applied(applied) = fork.submit(&envelope).unwrap() else {
@@ -278,4 +299,43 @@ async fn applies_a_signed_xlm_transfer_from_a_local_account() {
         again.result,
         parhelion_engine::xdr::TransactionResultResult::TxBadSeq
     );
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn extends_the_ttl_of_a_mainnet_contract_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let fork = Fork::connect(&options(None, dir.path())).await.unwrap();
+    let (key, _) = local_account(&fork);
+    let instance = LedgerKey::ContractData(LedgerKeyContractData {
+        contract: ScAddress::from_str(XLM_SAC).unwrap(),
+        key: ScVal::LedgerKeyContractInstance,
+        durability: ContractDataDurability::Persistent,
+    });
+    let extend_to = fork.ledger_info().max_entry_ttl - 1;
+    let simulation = fork
+        .simulate_extend_ttl(std::slice::from_ref(&instance), extend_to)
+        .unwrap();
+    assert_eq!(
+        simulation
+            .transaction_data
+            .resources
+            .footprint
+            .read_only
+            .len(),
+        1
+    );
+    let body = OperationBody::ExtendFootprintTtl(ExtendFootprintTtlOp {
+        ext: ExtensionPoint::V0,
+        extend_to,
+    });
+    let envelope = signed(&fork, &key, 2, body, simulation.transaction_data);
+
+    let Outcome::Applied(applied) = fork.submit(&envelope).unwrap() else {
+        panic!("rejected");
+    };
+
+    assert!(applied.succeeded(), "{:?}", applied.result);
+    let (_, live_until) = fork.store.entries(&[instance]).unwrap().remove(0).unwrap();
+    assert_eq!(live_until, Some(applied.ledger.sequence + extend_to));
 }

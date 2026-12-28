@@ -226,30 +226,12 @@ pub fn invoke_contract(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_fork::{deploy_ledger_contract, fork, CLOSE_TIME, LEDGER};
-    use crate::xdr::{
-        ContractDataDurability, ContractDataEntry, ContractId, ExtensionPoint, Hash, LedgerEntry,
-        LedgerEntryData, LedgerEntryExt,
-    };
+    use crate::test_fork::{contract_data, deploy_ledger_contract, fork, CLOSE_TIME, LEDGER};
+    use crate::xdr::{ContractDataDurability, Hash};
     use parhelion_state::fetcher::FetchError;
 
-    /// A persistent entry stored locally with its TTL; returns its key.
     fn persistent(fork: &Fork, id: u32, live_until: u32) -> LedgerKey {
-        let entry = LedgerEntry {
-            last_modified_ledger_seq: 1,
-            data: LedgerEntryData::ContractData(ContractDataEntry {
-                ext: ExtensionPoint::V0,
-                contract: ScAddress::Contract(ContractId(Hash([1; 32]))),
-                key: ScVal::U32(id),
-                durability: ContractDataDurability::Persistent,
-                val: ScVal::U32(id),
-            }),
-            ext: LedgerEntryExt::V0,
-        };
-        let key = entry.to_key();
-        fork.store
-            .write_local(key.clone(), Some((entry, Some(live_until))));
-        key
+        contract_data(fork, id, ContractDataDurability::Persistent, live_until)
     }
 
     fn read_only(data: &SorobanTransactionData) -> Vec<LedgerKey> {
