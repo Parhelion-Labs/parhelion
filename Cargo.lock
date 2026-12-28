@@ -1680,6 +1680,10 @@ dependencies = [
  "clap",
  "hex",
  "parhelion-engine",
+ "parhelion-rpc",
+ "reqwest",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -1706,6 +1710,7 @@ dependencies = [
  "sha2",
  "soroban-env-host",
  "soroban-simulation",
+ "stellar-strkey",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

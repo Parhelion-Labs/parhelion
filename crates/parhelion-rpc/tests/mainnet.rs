@@ -24,6 +24,8 @@ fn fork_options() -> ForkOptions {
         cache_dir: std::env::temp_dir(),
         passphrase: None,
         block_time: None,
+        dev_accounts: false,
+        on_fetch: None,
     }
 }
 

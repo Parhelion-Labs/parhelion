@@ -23,7 +23,7 @@ mod worker;
 pub use jsonrpc::RpcError;
 pub use methods::{params, Handler, Methods};
 pub use node::Node;
-pub use server::{shutdown_signal, Server, ServerOptions, DEFAULT_HOST, DEFAULT_PORT};
+pub use server::{shutdown_signal, CallRecord, Server, ServerOptions, DEFAULT_HOST, DEFAULT_PORT};
 pub use stellar::stellar_methods;
 pub use worker::{spawn_fork, Worker, WORKER_THREAD_NAME};
 

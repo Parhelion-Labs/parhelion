@@ -50,6 +50,8 @@ fn options(pin_ledger: Option<u32>, cache_dir: &Path) -> ForkOptions {
         cache_dir: cache_dir.to_path_buf(),
         passphrase: None,
         block_time: None,
+        dev_accounts: false,
+        on_fetch: None,
     }
 }
 

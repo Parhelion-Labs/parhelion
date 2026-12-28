@@ -86,6 +86,8 @@ fn offline_options(block_time: Option<Duration>) -> (TempDir, ForkOptions) {
         cache_dir: dir.path().to_path_buf(),
         passphrase: None,
         block_time,
+        dev_accounts: false,
+        on_fetch: None,
     };
     (dir, options)
 }

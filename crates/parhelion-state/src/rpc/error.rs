@@ -34,5 +34,15 @@ pub enum Error {
     TooManyKeys(usize),
 }
 
+impl Error {
+    /// The provider answered HTTP 429 Too Many Requests.
+    pub fn is_rate_limited(&self) -> bool {
+        matches!(
+            self,
+            Error::Http { source, .. } if source.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS)
+        )
+    }
+}
+
 /// Result alias for this module.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
