@@ -7,9 +7,10 @@ pub mod ledger;
 pub mod simulate;
 #[cfg(test)]
 mod test_fork;
+pub mod transaction;
 
 pub use clock::{ClockError, Ledger, LedgerClock};
-pub use execute::{Execution, Failure};
+pub use execute::{EntryChange, Execution, Failure};
 pub use fork::{
     fork_passphrase, Fork, ForkOptions, ForkPoint, MAINNET_PASSPHRASE, TESTNET_PASSPHRASE,
 };
@@ -19,6 +20,7 @@ pub use soroban_env_host_curr::{HostError, LedgerInfo};
 pub use soroban_simulation_curr::simulation::{
     InvokeHostFunctionSimulationResult, LedgerEntryDiff,
 };
+pub use transaction::{Applied, Outcome};
 
 /// Version of the Soroban host the fork runs contracts with.
 pub const HOST_VERSION: &str = soroban_env_host_curr::VERSION.pkg;
@@ -46,6 +48,9 @@ pub enum Error {
     /// The execution itself could not run; a failing invocation is not an error here.
     #[error("execution: {0:#}")]
     Execution(#[source] anyhow::Error),
+    /// The network would accept this, but the fork cannot run it.
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

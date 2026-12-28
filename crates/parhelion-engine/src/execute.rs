@@ -6,6 +6,7 @@
 //! changed is then written to the fork's local layer only, so the cache of remote data is never
 //! modified.
 
+use parhelion_state::store::Entry;
 use soroban_env_host_curr::budget::Budget;
 use soroban_env_host_curr::e2e_invoke::{
     entry_size_for_rent, invoke_host_function, InvokeHostFunctionResult, TtlLedgerEntryMeta,
@@ -27,6 +28,20 @@ pub struct Execution {
     pub contract_events: Vec<ContractEvent>,
     /// Emitted whether the call succeeded or not.
     pub diagnostic_events: Vec<DiagnosticEvent>,
+    /// What was written to the local layer; empty when the call failed.
+    pub changes: Vec<EntryChange>,
+}
+
+/// An entry the execution changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EntryChange {
+    pub key: LedgerKey,
+    /// `None` if the entry did not exist.
+    pub before: Option<Entry>,
+    /// `None` if the call deleted it.
+    pub after: Option<Entry>,
+    /// The entry was archived and the transaction restored it.
+    pub restored: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +95,7 @@ impl Fork {
         .map_err(host_error)?;
 
         let mut encoded = Vec::with_capacity(keys.len());
+        let mut restoring_keys = Vec::new();
         for (index, (key, entry)) in keys.iter().zip(&entries).enumerate() {
             let restoring = index >= read_only
                 && restored.contains(&u32::try_from(index - read_only).unwrap_or(u32::MAX));
@@ -98,6 +114,7 @@ impl Fork {
                     continue;
                 }
                 (Some(ContractDataDurability::Persistent), _) if restoring => {
+                    restoring_keys.push(key);
                     // The host treats a restored entry as new, live for the minimum TTL.
                     ledger_info.min_live_until_ledger_checked(ContractDataDurability::Persistent)
                 }
@@ -106,6 +123,7 @@ impl Fork {
                         result: Err(Failure::EntryArchived(Box::new(key.clone()))),
                         contract_events: Vec::new(),
                         diagnostic_events: Vec::new(),
+                        changes: Vec::new(),
                     });
                 }
             };
@@ -161,6 +179,7 @@ impl Fork {
                     result: Err(Failure::Host(error)),
                     contract_events: Vec::new(),
                     diagnostic_events,
+                    changes: Vec::new(),
                 })
             }
         };
@@ -171,6 +190,7 @@ impl Fork {
                     result: Err(Failure::Host(error)),
                     contract_events: Vec::new(),
                     diagnostic_events,
+                    changes: Vec::new(),
                 })
             }
         };
@@ -181,48 +201,64 @@ impl Fork {
             .map(|event| ContractEvent::from_xdr(event, Limits::none()))
             .collect::<std::result::Result<_, _>>()?;
         let old = |key: &LedgerKey| {
-            keys.iter()
+            let entry = keys
+                .iter()
                 .position(|k| k == key)
-                .and_then(|index| entries[index].as_ref())
+                .and_then(|index| entries[index].as_ref())?;
+            // An expired temporary entry no longer existed for the host.
+            match (durability(key), entry.1) {
+                (Some(ContractDataDurability::Temporary), Some(live_until))
+                    if live_until < ledger_info.sequence_number =>
+                {
+                    None
+                }
+                _ => Some(entry),
+            }
         };
-        let mut writes = Vec::new();
+        let mut changes = Vec::new();
         for change in ledger_changes {
             let key = LedgerKey::from_xdr(&change.encoded_key, Limits::none())?;
             let live_until = change.ttl_change.map(|ttl| ttl.new_live_until_ledger);
-            if change.read_only {
+            let before = old(&key);
+            let after = if change.read_only {
                 // Only the TTL of a read-only entry can change.
-                if let (Some((entry, old_live_until)), Some(live_until)) = (old(&key), live_until) {
-                    if Some(live_until) != *old_live_until {
-                        writes.push((key, Some((entry.clone(), Some(live_until)))));
-                    }
+                match (before, live_until) {
+                    (Some((entry, _)), Some(_)) => Some((entry.clone(), live_until)),
+                    _ => continue,
                 }
+            } else {
+                match change.encoded_new_value {
+                    Some(bytes) => {
+                        let mut entry = LedgerEntry::from_xdr(bytes, Limits::none())?;
+                        if before.map(|(old, _)| old) != Some(&entry) {
+                            entry.last_modified_ledger_seq = ledger_info.sequence_number;
+                        }
+                        Some((entry, live_until))
+                    }
+                    None => None,
+                }
+            };
+            let restored = restoring_keys.contains(&&key);
+            if before == after.as_ref() && !restored {
                 continue;
             }
-            let new = match change.encoded_new_value {
-                Some(bytes) => {
-                    let mut entry = LedgerEntry::from_xdr(bytes, Limits::none())?;
-                    let old = old(&key);
-                    if old == Some(&(entry.clone(), live_until)) {
-                        continue;
-                    }
-                    if old.map(|(old, _)| old) != Some(&entry) {
-                        entry.last_modified_ledger_seq = ledger_info.sequence_number;
-                    }
-                    Some((entry, live_until))
-                }
-                None if old(&key).is_none() => continue,
-                None => None,
-            };
-            writes.push((key, new));
+            changes.push(EntryChange {
+                key,
+                before: before.cloned(),
+                after,
+                restored,
+            });
         }
-        for (key, entry) in writes {
-            self.store.write_local(key, entry);
+        for change in &changes {
+            self.store
+                .write_local(change.key.clone(), change.after.clone());
         }
 
         Ok(Execution {
             result: Ok(value),
             contract_events,
             diagnostic_events,
+            changes,
         })
     }
 }
@@ -244,104 +280,11 @@ fn host_error(error: HostError) -> Error {
 mod tests {
     use super::*;
     use crate::invoke_contract;
-    use crate::test_fork::{deploy_ledger_contract, fork, fork_with, Requests, LEDGER};
-    use crate::xdr::{
-        AccountEntry, Asset, ContractExecutable, ContractIdPreimage, CreateContractArgs,
-        Int128Parts, LedgerEntryData, LedgerEntryExt, LedgerKeyAccount, LedgerKeyContractData,
-        PublicKey, ScAddress, ScErrorCode, ScErrorType, Uint256,
+    use crate::test_fork::{
+        account, account_id, account_key, balance, deploy_ledger_contract, fork, fork_with,
+        native_asset, simulate_and_execute, transfer, Requests, ALICE, BALANCE, BOB, LEDGER,
     };
-
-    const ALICE: u8 = 1;
-    const BOB: u8 = 2;
-    const BALANCE: i64 = 1_000_000_000;
-
-    fn account_id(byte: u8) -> AccountId {
-        AccountId(PublicKey::PublicKeyTypeEd25519(Uint256([byte; 32])))
-    }
-
-    fn account(byte: u8) -> LedgerEntry {
-        LedgerEntry {
-            last_modified_ledger_seq: 1,
-            data: LedgerEntryData::Account(AccountEntry {
-                account_id: account_id(byte),
-                balance: BALANCE,
-                seq_num: 1.into(),
-                num_sub_entries: 0,
-                inflation_dest: None,
-                flags: 0,
-                home_domain: Default::default(),
-                thresholds: [1, 0, 0, 0].into(),
-                signers: Default::default(),
-                ext: Default::default(),
-            }),
-            ext: LedgerEntryExt::V0,
-        }
-    }
-
-    fn account_key(byte: u8) -> LedgerKey {
-        LedgerKey::Account(LedgerKeyAccount {
-            account_id: account_id(byte),
-        })
-    }
-
-    fn balance(fork: &Fork, byte: u8) -> i64 {
-        match fork.store.entries(&[account_key(byte)]).unwrap().remove(0) {
-            Some((
-                LedgerEntry {
-                    data: LedgerEntryData::Account(account),
-                    ..
-                },
-                _,
-            )) => account.balance,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    /// Simulates `host_function` from Alice, then executes what the simulation prepared.
-    fn simulate_and_execute(fork: &Fork, host_function: HostFunction) -> Execution {
-        let simulation = fork
-            .simulate(host_function.clone(), &account_id(ALICE))
-            .unwrap();
-        let data = simulation
-            .transaction_data()
-            .expect("a successful simulation")
-            .clone();
-        fork.execute(
-            &host_function,
-            &data,
-            &simulation.result.auth,
-            &account_id(ALICE),
-            [0; 32],
-        )
-        .unwrap()
-    }
-
-    /// The native asset contract, deployed on a fork whose remote holds Alice and Bob.
-    fn native_asset() -> (Fork, Requests, ScAddress) {
-        let (fork, requests) = fork_with([account(ALICE), account(BOB)]);
-        let deploy = HostFunction::CreateContract(CreateContractArgs {
-            contract_id_preimage: ContractIdPreimage::Asset(Asset::Native),
-            executable: ContractExecutable::StellarAsset,
-        });
-        let ScVal::Address(contract) = simulate_and_execute(&fork, deploy).result.unwrap() else {
-            panic!("no contract address");
-        };
-        (fork, requests, contract)
-    }
-
-    fn transfer(contract: &ScAddress, amount: i64) -> HostFunction {
-        let address = |byte| ScVal::Address(ScAddress::Account(account_id(byte)));
-        let amount = ScVal::I128(Int128Parts {
-            hi: if amount < 0 { -1 } else { 0 },
-            lo: amount as u64,
-        });
-        invoke_contract(
-            contract.clone(),
-            "transfer",
-            vec![address(ALICE), address(BOB), amount],
-        )
-        .unwrap()
-    }
+    use crate::xdr::{LedgerKeyContractData, ScErrorCode, ScErrorType};
 
     fn requests(requests: &Requests) -> Vec<Vec<LedgerKey>> {
         requests.lock().unwrap().clone()

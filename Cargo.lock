@@ -1699,6 +1699,7 @@ name = "parhelion-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ed25519-dalek",
  "parhelion-state",
  "serde",
  "serde_json",

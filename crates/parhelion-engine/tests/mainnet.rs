@@ -5,11 +5,16 @@
 use std::path::Path;
 use std::str::FromStr;
 
+use ed25519_dalek::{Signer, SigningKey};
 use parhelion_engine::xdr::{
-    AccountId, ContractDataDurability, Int128Parts, LedgerKey, LedgerKeyContractData, ScAddress,
-    ScVal,
+    AccountEntry, AccountId, ContractDataDurability, DecoratedSignature, Hash, Int128Parts,
+    InvokeHostFunctionOp, LedgerEntry, LedgerEntryData, LedgerEntryExt, LedgerKey,
+    LedgerKeyAccount, LedgerKeyContractData, Limits, Memo, MuxedAccount, Operation, OperationBody,
+    Preconditions, PublicKey, ScAddress, ScVal, SequenceNumber, SignatureHint, Transaction,
+    TransactionEnvelope, TransactionExt, TransactionMeta, TransactionSignaturePayload,
+    TransactionSignaturePayloadTaggedTransaction, TransactionV1Envelope, Uint256, WriteXdr,
 };
-use parhelion_engine::{invoke_contract, Fork, ForkOptions, MAINNET_PASSPHRASE};
+use parhelion_engine::{invoke_contract, Fork, ForkOptions, Outcome, MAINNET_PASSPHRASE};
 use sha2::{Digest, Sha256};
 
 const DEFAULT_MAINNET_RPC_URL: &str = "https://mainnet.sorobanrpc.com";
@@ -179,4 +184,98 @@ async fn executes_a_mainnet_xlm_transfer_locally() {
     // The simulation loaded the whole footprint.
     assert!(fork.store.take_fetched().is_empty());
     assert_eq!(balance(&fork), before + 1234);
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn applies_a_signed_xlm_transfer_from_a_local_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let fork = Fork::connect(&options(None, dir.path())).await.unwrap();
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let public = key.verifying_key().to_bytes();
+    let source = AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(public)));
+    // An account only the fork knows, funded with 100 XLM.
+    let account = LedgerEntry {
+        last_modified_ledger_seq: 0,
+        data: LedgerEntryData::Account(AccountEntry {
+            account_id: source.clone(),
+            balance: 1_000_000_000,
+            seq_num: SequenceNumber(1),
+            num_sub_entries: 0,
+            inflation_dest: None,
+            flags: 0,
+            home_domain: Default::default(),
+            thresholds: [1, 0, 0, 0].into(),
+            signers: Default::default(),
+            ext: Default::default(),
+        }),
+        ext: LedgerEntryExt::V0,
+    };
+    let account_key = LedgerKey::Account(LedgerKeyAccount {
+        account_id: source.clone(),
+    });
+    fork.store.write_local(account_key, Some((account, None)));
+    let transfer = invoke_contract(
+        ScAddress::from_str(XLM_SAC).unwrap(),
+        "transfer",
+        vec![
+            ScVal::Address(ScAddress::Account(source.clone())),
+            ScVal::Address(ScAddress::from_str(USDC_SAC).unwrap()),
+            ScVal::I128(Int128Parts { hi: 0, lo: 1234 }),
+        ],
+    )
+    .unwrap();
+    let simulation = fork.simulate(transfer.clone(), &source).unwrap();
+    let data = simulation.transaction_data().unwrap().clone();
+    let transaction = Transaction {
+        source_account: MuxedAccount::Ed25519(Uint256(public)),
+        fee: u32::try_from(data.resource_fee).unwrap() + 100,
+        seq_num: SequenceNumber(2),
+        cond: Preconditions::None,
+        memo: Memo::None,
+        operations: vec![Operation {
+            source_account: None,
+            body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+                host_function: transfer,
+                auth: simulation.result.auth.clone().try_into().unwrap(),
+            }),
+        }]
+        .try_into()
+        .unwrap(),
+        ext: TransactionExt::V1(data),
+    };
+    let payload = TransactionSignaturePayload {
+        network_id: Hash(fork.ledger_info().network_id),
+        tagged_transaction: TransactionSignaturePayloadTaggedTransaction::Tx(transaction.clone()),
+    };
+    let hash = Sha256::digest(payload.to_xdr(Limits::none()).unwrap());
+    let envelope = TransactionEnvelope::Tx(TransactionV1Envelope {
+        tx: transaction,
+        signatures: vec![DecoratedSignature {
+            hint: SignatureHint(public[28..].try_into().unwrap()),
+            signature: key.sign(&hash).to_bytes().to_vec().try_into().unwrap(),
+        }]
+        .try_into()
+        .unwrap(),
+    });
+    let ledger = fork.clock.now().sequence;
+
+    let Outcome::Applied(applied) = fork.submit(&envelope).unwrap() else {
+        panic!("rejected");
+    };
+
+    assert!(applied.succeeded(), "{:?}", applied.result);
+    assert_eq!(applied.ledger.sequence, ledger + 1);
+    let TransactionMeta::V4(meta) = &applied.meta else {
+        panic!("{:?}", applied.meta);
+    };
+    assert_eq!(meta.operations[0].events.len(), 1, "the transfer event");
+    // The same transaction again reuses its sequence number.
+    let Outcome::Rejected(again) = fork.submit(&envelope).unwrap() else {
+        panic!("applied twice");
+    };
+    assert_eq!(
+        again.result,
+        parhelion_engine::xdr::TransactionResultResult::TxBadSeq
+    );
 }

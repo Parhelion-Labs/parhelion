@@ -10,6 +10,7 @@ parhelion-state = { workspace = true }
 soroban-env-host-curr = { workspace = true, features = ["recording_mode"] }
 soroban-simulation-curr = { workspace = true }
 anyhow = { workspace = true }
+ed25519-dalek = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ed25519_dalek::SigningKey;
 use parhelion_state::fetcher::{FetchError, FetchResult};
 use parhelion_state::rpc::RemoteEntry;
 use parhelion_state::store::{LayeredStore, RemoteSource};
@@ -15,13 +16,18 @@ use soroban_env_host_curr::LedgerInfo;
 use soroban_simulation_curr::NetworkConfig;
 
 use crate::clock::LedgerClock;
+use crate::execute::Execution;
+use crate::xdr::{
+    AccountEntry, AccountId, Asset, ContractIdPreimage, CreateContractArgs, HostFunction,
+    Int128Parts, LedgerKeyAccount, PublicKey, Uint256,
+};
 use crate::xdr::{
     ContractCodeEntry, ContractCodeEntryExt, ContractCostParamEntry, ContractCostParams,
     ContractCostType, ContractDataDurability, ContractDataEntry, ContractExecutable, ContractId,
     ExtensionPoint, Hash, LedgerEntry, LedgerEntryData, LedgerEntryExt, LedgerKey, Limits,
     ScAddress, ScContractInstance, ScEnvMetaEntry, ScEnvMetaEntryInterfaceVersion, ScVal, WriteXdr,
 };
-use crate::{Fork, ForkPoint};
+use crate::{invoke_contract, Fork, ForkPoint};
 
 pub(crate) const LEDGER: u32 = 1000;
 pub(crate) const CLOSE_TIME: u64 = 1_700_000_000;
@@ -207,4 +213,109 @@ fn ledger_wasm() -> Vec<u8> {
     wasm.extend(section(10, &[2, 4, 0, 0x10, 0, 0x0b, 4, 0, 0x10, 1, 0x0b]));
     wasm.extend(section(0, &custom));
     wasm
+}
+
+pub(crate) const ALICE: u8 = 1;
+pub(crate) const BOB: u8 = 2;
+pub(crate) const BALANCE: i64 = 1_000_000_000;
+
+/// The key of test account `byte`.
+pub(crate) fn signing_key(byte: u8) -> SigningKey {
+    SigningKey::from_bytes(&[byte; 32])
+}
+
+pub(crate) fn account_id(byte: u8) -> AccountId {
+    let key = signing_key(byte).verifying_key().to_bytes();
+    AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(key)))
+}
+
+pub(crate) fn account_key(byte: u8) -> LedgerKey {
+    LedgerKey::Account(LedgerKeyAccount {
+        account_id: account_id(byte),
+    })
+}
+
+/// Account `byte` holding `BALANCE` stroops, at sequence number 1, signed for by its own key.
+pub(crate) fn account(byte: u8) -> LedgerEntry {
+    LedgerEntry {
+        last_modified_ledger_seq: 1,
+        data: LedgerEntryData::Account(AccountEntry {
+            account_id: account_id(byte),
+            balance: BALANCE,
+            seq_num: 1.into(),
+            num_sub_entries: 0,
+            inflation_dest: None,
+            flags: 0,
+            home_domain: Default::default(),
+            thresholds: [1, 0, 0, 0].into(),
+            signers: Default::default(),
+            ext: Default::default(),
+        }),
+        ext: LedgerEntryExt::V0,
+    }
+}
+
+/// Account `byte` as the fork sees it now.
+pub(crate) fn account_entry(fork: &Fork, byte: u8) -> AccountEntry {
+    match fork.store.entries(&[account_key(byte)]).unwrap().remove(0) {
+        Some((
+            LedgerEntry {
+                data: LedgerEntryData::Account(account),
+                ..
+            },
+            _,
+        )) => account,
+        other => panic!("{other:?}"),
+    }
+}
+
+pub(crate) fn balance(fork: &Fork, byte: u8) -> i64 {
+    account_entry(fork, byte).balance
+}
+
+/// Simulates `host_function` from Alice, then executes what the simulation prepared.
+pub(crate) fn simulate_and_execute(fork: &Fork, host_function: HostFunction) -> Execution {
+    let simulation = fork
+        .simulate(host_function.clone(), &account_id(ALICE))
+        .unwrap();
+    let data = simulation
+        .transaction_data()
+        .expect("a successful simulation")
+        .clone();
+    fork.execute(
+        &host_function,
+        &data,
+        &simulation.result.auth,
+        &account_id(ALICE),
+        [0; 32],
+    )
+    .unwrap()
+}
+
+/// The native asset contract, deployed on a fork whose remote holds Alice and Bob.
+pub(crate) fn native_asset() -> (Fork, Requests, ScAddress) {
+    let (fork, requests) = fork_with([account(ALICE), account(BOB)]);
+    let deploy = HostFunction::CreateContract(CreateContractArgs {
+        contract_id_preimage: ContractIdPreimage::Asset(Asset::Native),
+        executable: ContractExecutable::StellarAsset,
+    });
+    let ScVal::Address(contract) = simulate_and_execute(&fork, deploy).result.unwrap() else {
+        panic!("no contract address");
+    };
+    (fork, requests, contract)
+}
+
+/// A transfer of `amount` stroops from Alice to Bob.
+pub(crate) fn transfer(contract: &ScAddress, amount: i64) -> HostFunction {
+    let address = |byte| ScVal::Address(ScAddress::Account(account_id(byte)));
+    let amount = ScVal::I128(Int128Parts {
+        hi: if amount < 0 { -1 } else { 0 },
+        lo: amount as u64,
+    });
+    invoke_contract(
+        contract.clone(),
+        "transfer",
+        vec![address(ALICE), address(BOB), amount],
+    )
+    .unwrap()
 }
