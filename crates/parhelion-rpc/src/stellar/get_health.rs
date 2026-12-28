@@ -2,12 +2,12 @@
 //!
 //! Spec: <https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getHealth>
 
-use parhelion_engine::{Fork, ForkPoint, LedgerInfo};
+use parhelion_engine::{ForkPoint, LedgerInfo};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::to_result;
-use crate::RpcError;
+use crate::{Node, RpcError};
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,7 +34,8 @@ fn health(latest: &LedgerInfo, oldest: ForkPoint) -> Health {
     }
 }
 
-pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, RpcError> {
+pub(super) fn handle(node: &mut Node, params: Option<Value>) -> Result<Value, RpcError> {
+    let fork = &node.fork;
     super::no_params(params)?;
     to_result(health(&fork.ledger_info(), fork.fork_point))
 }

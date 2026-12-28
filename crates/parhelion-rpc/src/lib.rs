@@ -2,7 +2,8 @@
 //!
 //! JSON-RPC 2.0 over HTTP `POST /`, the transport every Stellar tool already speaks.
 //!
-//! The fork lives on one dedicated thread, the [`Worker`]. The Soroban host is single threaded
+//! The fork lives on one dedicated thread, the [`Worker`], inside a [`Node`] that also keeps the
+//! receipts of the transactions sent to it. The Soroban host is single threaded
 //! (the fork shares its store with the host through an `Rc`) and it blocks while the store
 //! fetches entries from the remote. Running it inside an HTTP handler would stall or deadlock the
 //! runtime that serves requests. So handlers never touch the fork: they send each call to the
@@ -14,12 +15,14 @@
 
 mod jsonrpc;
 mod methods;
+mod node;
 mod server;
 mod stellar;
 mod worker;
 
 pub use jsonrpc::RpcError;
 pub use methods::{params, Handler, Methods};
+pub use node::Node;
 pub use server::{shutdown_signal, Server, ServerOptions, DEFAULT_HOST, DEFAULT_PORT};
 pub use stellar::stellar_methods;
 pub use worker::{spawn_fork, Worker, WORKER_THREAD_NAME};

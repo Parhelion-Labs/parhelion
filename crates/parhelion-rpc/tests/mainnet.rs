@@ -7,13 +7,13 @@ mod common;
 use parhelion_engine::xdr::{
     ContractExecutable, LedgerEntryData, Limits, ReadXdr, ScVal, SorobanTransactionData,
 };
-use parhelion_engine::{Fork, ForkOptions, MAINNET_PASSPHRASE};
-use parhelion_rpc::Methods;
+use parhelion_engine::{ForkOptions, MAINNET_PASSPHRASE};
+use parhelion_rpc::{Methods, Node};
 use serde_json::json;
 
 use common::{
-    b64, call, call_with, extend, mainnet_url, missing_key, restore, shape, ttl_operation,
-    usdc_call, usdc_instance,
+    add_holder, b64, call, call_with, extend, holder_transfer, mainnet_url, missing_key, restore,
+    serve_seeded, shape, ttl_operation, usdc_call, usdc_instance,
 };
 
 fn fork_options() -> ForkOptions {
@@ -35,9 +35,9 @@ async fn serve() -> String {
 #[tokio::test]
 #[ignore = "needs network access to a mainnet RPC"]
 async fn serves_calls_from_a_fork_created_on_the_worker_thread() {
-    let mut methods = Methods::<Fork>::new();
-    methods.register("protocolVersion", |fork, _| {
-        Ok(json!(fork.ledger_info().protocol_version))
+    let mut methods = Methods::<Node>::new();
+    methods.register("protocolVersion", |node, _| {
+        Ok(json!(node.fork.ledger_info().protocol_version))
     });
     let url = common::serve_methods(fork_options(), methods).await;
 
@@ -204,4 +204,21 @@ async fn restoring_a_live_entry_agrees_with_mainnet() {
         assert_eq!(ours[field], theirs[field], "{field}");
     }
     assert_eq!(shape(&ours), shape(&theirs));
+}
+
+#[tokio::test]
+#[ignore = "needs network access to a mainnet RPC"]
+async fn a_transaction_sent_to_a_mainnet_fork_is_pending_then_successful() {
+    let url = serve_seeded(fork_options(), add_holder).await;
+    let envelope = holder_transfer(&url, 250, 2).await;
+
+    let sent = call_with(&url, "sendTransaction", json!({"transaction": envelope})).await;
+
+    assert_eq!(sent["status"], "PENDING", "{sent}");
+    let receipt = call_with(&url, "getTransaction", json!({"hash": sent["hash"]})).await;
+    assert_eq!(receipt["status"], "SUCCESS", "{receipt}");
+    assert_eq!(
+        receipt["ledger"],
+        sent["latestLedger"].as_u64().unwrap() + 1
+    );
 }

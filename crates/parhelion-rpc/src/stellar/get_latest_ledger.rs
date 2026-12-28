@@ -8,12 +8,12 @@
 //! response without them. `id` is the ledger hash, the SHA-256 of the header.
 
 use parhelion_engine::xdr::{Limits, WriteXdr};
-use parhelion_engine::{ledger, Fork, LedgerInfo};
+use parhelion_engine::{ledger, LedgerInfo};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::to_result;
-use crate::RpcError;
+use crate::{Node, RpcError};
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,7 +45,8 @@ fn latest_ledger(current: &LedgerInfo) -> Result<LatestLedger, parhelion_engine:
     })
 }
 
-pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, RpcError> {
+pub(super) fn handle(node: &mut Node, params: Option<Value>) -> Result<Value, RpcError> {
+    let fork = &node.fork;
     super::no_params(params)?;
     let latest = latest_ledger(&fork.ledger_info()).map_err(RpcError::internal)?;
     to_result(latest)

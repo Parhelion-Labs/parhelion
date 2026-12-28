@@ -10,17 +10,26 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
+use ed25519_dalek::{Signer, SigningKey};
 use parhelion_engine::xdr::{
-    AccountId, ContractDataDurability, ExtendFootprintTtlOp, ExtensionPoint, InvokeHostFunctionOp,
-    LedgerFootprint, LedgerKey, LedgerKeyAccount, LedgerKeyContractData, Limits, Memo,
-    MuxedAccount, Operation, OperationBody, Preconditions, PublicKey, RestoreFootprintOp,
-    ScAddress, ScVal, SequenceNumber, SorobanResources, SorobanTransactionData,
-    SorobanTransactionDataExt, Transaction, TransactionEnvelope, TransactionExt,
-    TransactionV1Envelope, VecM, WriteXdr,
+    AccountEntry, AccountId, AlphaNum4, AssetCode4, ContractDataDurability, DecoratedSignature,
+    ExtendFootprintTtlOp, ExtensionPoint, Hash, Int128Parts, InvokeHostFunctionOp, LedgerEntry,
+    LedgerEntryData, LedgerEntryExt, LedgerFootprint, LedgerKey, LedgerKeyAccount,
+    LedgerKeyContractData, LedgerKeyTrustLine, Limits, Memo, MuxedAccount, Operation,
+    OperationBody, Preconditions, PublicKey, ReadXdr, RestoreFootprintOp, ScAddress, ScVal,
+    SequenceNumber, SignatureHint, SorobanAuthorizationEntry, SorobanResources,
+    SorobanTransactionData, SorobanTransactionDataExt, Transaction, TransactionEnvelope,
+    TransactionExt, TransactionSignaturePayload, TransactionSignaturePayloadTaggedTransaction,
+    TransactionV1Envelope, TrustLineAsset, TrustLineEntry, TrustLineEntryExt, TrustLineFlags,
+    Uint256, VecM, WriteXdr,
 };
 use parhelion_engine::{invoke_contract, Fork, ForkOptions};
-use parhelion_rpc::{spawn_fork, stellar_methods, Methods, Server, ServerOptions, DEFAULT_HOST};
+use parhelion_rpc::{
+    spawn_fork, stellar_methods, BoxError, Methods, Node, Server, ServerOptions, Worker,
+    DEFAULT_HOST,
+};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 pub const DEFAULT_MAINNET_RPC_URL: &str = "https://mainnet.sorobanrpc.com";
@@ -50,6 +59,19 @@ pub fn fixture_ledger() -> u32 {
 /// A server on the recorded ledger, with no remote to reach. The fixture is copied so that no
 /// test writes to it.
 pub async fn offline(block_time: Option<Duration>) -> (TempDir, String) {
+    let (dir, options) = offline_options(block_time);
+    let url = serve(options).await;
+    (dir, url)
+}
+
+/// [`offline`], with the holder's account and USDC added to the fork.
+pub async fn offline_with_holder() -> (TempDir, String) {
+    let (dir, options) = offline_options(None);
+    let url = serve_seeded(options, add_holder).await;
+    (dir, url)
+}
+
+fn offline_options(block_time: Option<Duration>) -> (TempDir, ForkOptions) {
     let ledger = fixture_ledger();
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join(ledger.to_string());
@@ -58,15 +80,14 @@ pub async fn offline(block_time: Option<Duration>) -> (TempDir, String) {
         let file = file.unwrap();
         fs::copy(file.path(), copy.join(file.file_name())).unwrap();
     }
-    let url = serve(ForkOptions {
+    let options = ForkOptions {
         rpc_url: UNREACHABLE.into(),
         pin_ledger: Some(ledger),
         cache_dir: dir.path().to_path_buf(),
         passphrase: None,
         block_time,
-    })
-    .await;
-    (dir, url)
+    };
+    (dir, options)
 }
 
 pub fn mainnet_url() -> String {
@@ -79,8 +100,29 @@ pub async fn serve(options: ForkOptions) -> String {
     serve_methods(options, stellar_methods()).await
 }
 
-pub async fn serve_methods(options: ForkOptions, methods: Methods<Fork>) -> String {
-    let worker = spawn_fork(options, methods).await.unwrap();
+pub async fn serve_methods(options: ForkOptions, methods: Methods<Node>) -> String {
+    serve_worker(spawn_fork(options, methods).await.unwrap()).await
+}
+
+/// Like [`serve`], with `seed` writing local entries to the fork before the server starts.
+pub async fn serve_seeded(options: ForkOptions, seed: fn(&Fork)) -> String {
+    let worker = Worker::spawn(
+        move || -> Result<Node, BoxError> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let fork = runtime.block_on(Fork::connect(&options))?;
+            seed(&fork);
+            Ok(Node::new(fork))
+        },
+        stellar_methods(),
+    )
+    .await
+    .unwrap();
+    serve_worker(worker).await
+}
+
+async fn serve_worker(worker: Worker) -> String {
     let options = ServerOptions {
         host: DEFAULT_HOST,
         port: 0,
@@ -228,6 +270,184 @@ fn envelope(body: OperationBody, ext: TransactionExt) -> String {
     TransactionEnvelope::Tx(TransactionV1Envelope {
         tx,
         signatures: VecM::default(),
+    })
+    .to_xdr_base64(Limits::none())
+    .unwrap()
+}
+
+/// USDC the holder starts with, in stroops.
+pub const HOLDER_USDC: i64 = 1_000_000_000;
+
+/// The holder: an account only the fork knows, whose key the tests hold.
+pub fn holder_key() -> SigningKey {
+    SigningKey::from_bytes(&[7; 32])
+}
+
+pub fn holder() -> AccountId {
+    AccountId(PublicKey::PublicKeyTypeEd25519(Uint256(
+        holder_key().verifying_key().to_bytes(),
+    )))
+}
+
+pub fn holder_usdc() -> LedgerKey {
+    LedgerKey::Trustline(LedgerKeyTrustLine {
+        account_id: holder(),
+        asset: usdc(),
+    })
+}
+
+fn usdc() -> TrustLineAsset {
+    TrustLineAsset::CreditAlphanum4(AlphaNum4 {
+        asset_code: AssetCode4(*b"USDC"),
+        issuer: AccountId::from_str(USDC_ISSUER).unwrap(),
+    })
+}
+
+/// Writes the holder to `fork`: 100 XLM at sequence number 1, and an authorized trustline with
+/// `HOLDER_USDC`.
+pub fn add_holder(fork: &Fork) {
+    let entry = |data| LedgerEntry {
+        last_modified_ledger_seq: 0,
+        data,
+        ext: LedgerEntryExt::V0,
+    };
+    let account = entry(LedgerEntryData::Account(AccountEntry {
+        account_id: holder(),
+        balance: 1_000_000_000,
+        seq_num: SequenceNumber(1),
+        num_sub_entries: 1,
+        inflation_dest: None,
+        flags: 0,
+        home_domain: Default::default(),
+        thresholds: [1, 0, 0, 0].into(),
+        signers: Default::default(),
+        ext: Default::default(),
+    }));
+    let trustline = entry(LedgerEntryData::Trustline(TrustLineEntry {
+        account_id: holder(),
+        asset: usdc(),
+        balance: HOLDER_USDC,
+        limit: i64::MAX,
+        flags: TrustLineFlags::AuthorizedFlag as u32,
+        ext: TrustLineEntryExt::V0,
+    }));
+    fork.store
+        .write_local(account.to_key(), Some((account, None)));
+    fork.store
+        .write_local(holder_usdc(), Some((trustline, None)));
+}
+
+/// The holder's call of `function` on the USDC contract, simulated, assembled and signed at
+/// sequence number `seq`, the way a client does it. Returns the base64 envelope.
+pub async fn holder_call(url: &str, function: &str, args: Vec<ScVal>, seq: i64) -> String {
+    let host_function =
+        invoke_contract(ScAddress::from_str(USDC_SAC).unwrap(), function, args).unwrap();
+    let mut transaction = holder_transaction(
+        OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+            host_function: host_function.clone(),
+            auth: VecM::default(),
+        }),
+        seq,
+    );
+    let simulation = call_with(
+        url,
+        "simulateTransaction",
+        json!({"transaction": unsigned(transaction.clone())}),
+    )
+    .await;
+    assert!(simulation.get("error").is_none(), "{simulation}");
+    let data = SorobanTransactionData::from_xdr_base64(
+        simulation["transactionData"].as_str().unwrap(),
+        Limits::none(),
+    )
+    .unwrap();
+    let auth = simulation["results"][0]["auth"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            SorobanAuthorizationEntry::from_xdr_base64(entry.as_str().unwrap(), Limits::none())
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let resource_fee: u32 = simulation["minResourceFee"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    transaction.fee += resource_fee;
+    transaction.operations = vec![Operation {
+        source_account: None,
+        body: OperationBody::InvokeHostFunction(InvokeHostFunctionOp {
+            host_function,
+            auth: auth.try_into().unwrap(),
+        }),
+    }]
+    .try_into()
+    .unwrap();
+    transaction.ext = TransactionExt::V1(data);
+    sign(url, transaction).await
+}
+
+/// The holder's transfer of `amount` USDC back to the issuer.
+pub async fn holder_transfer(url: &str, amount: i64, seq: i64) -> String {
+    let address = |id: AccountId| ScVal::Address(ScAddress::Account(id));
+    let args = vec![
+        address(holder()),
+        address(AccountId::from_str(USDC_ISSUER).unwrap()),
+        ScVal::I128(Int128Parts {
+            hi: 0,
+            lo: amount as u64,
+        }),
+    ];
+    holder_call(url, "transfer", args, seq).await
+}
+
+pub fn holder_transaction(body: OperationBody, seq: i64) -> Transaction {
+    Transaction {
+        source_account: MuxedAccount::Ed25519(Uint256(holder_key().verifying_key().to_bytes())),
+        fee: 100,
+        seq_num: SequenceNumber(seq),
+        cond: Preconditions::None,
+        memo: Memo::None,
+        operations: vec![Operation {
+            source_account: None,
+            body,
+        }]
+        .try_into()
+        .unwrap(),
+        ext: TransactionExt::V0,
+    }
+}
+
+/// `transaction` in a base64 envelope without signatures, as simulation takes it.
+pub fn unsigned(transaction: Transaction) -> String {
+    TransactionEnvelope::Tx(TransactionV1Envelope {
+        tx: transaction,
+        signatures: VecM::default(),
+    })
+    .to_xdr_base64(Limits::none())
+    .unwrap()
+}
+
+/// `transaction` signed by the holder for the network the server at `url` reports.
+pub async fn sign(url: &str, transaction: Transaction) -> String {
+    let network = call(url, "getNetwork").await;
+    let passphrase = network["passphrase"].as_str().unwrap();
+    let payload = TransactionSignaturePayload {
+        network_id: Hash(Sha256::digest(passphrase).into()),
+        tagged_transaction: TransactionSignaturePayloadTaggedTransaction::Tx(transaction.clone()),
+    };
+    let hash = Sha256::digest(payload.to_xdr(Limits::none()).unwrap());
+    let key = holder_key();
+    TransactionEnvelope::Tx(TransactionV1Envelope {
+        tx: transaction,
+        signatures: vec![DecoratedSignature {
+            hint: SignatureHint(key.verifying_key().to_bytes()[28..].try_into().unwrap()),
+            signature: key.sign(&hash).to_bytes().to_vec().try_into().unwrap(),
+        }]
+        .try_into()
+        .unwrap(),
     })
     .to_xdr_base64(Limits::none())
     .unwrap()

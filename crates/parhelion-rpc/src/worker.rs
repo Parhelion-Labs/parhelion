@@ -13,7 +13,7 @@ use parhelion_engine::{Fork, ForkOptions};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{BoxError, Error, Methods, Result, RpcError};
+use crate::{BoxError, Error, Methods, Node, Result, RpcError};
 
 /// Name of the worker thread, as it shows in panics and debuggers.
 pub const WORKER_THREAD_NAME: &str = "parhelion-fork";
@@ -115,13 +115,13 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
 ///
 /// Connecting is async, so the worker builds a small runtime of its own for it. That runtime
 /// lives on the worker thread only: blocking on it never blocks the runtime serving HTTP.
-pub async fn spawn_fork(options: ForkOptions, methods: Methods<Fork>) -> Result<Worker> {
+pub async fn spawn_fork(options: ForkOptions, methods: Methods<Node>) -> Result<Worker> {
     Worker::spawn(
-        move || -> Result<Fork, BoxError> {
+        move || -> Result<Node, BoxError> {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            Ok(runtime.block_on(Fork::connect(&options))?)
+            Ok(Node::new(runtime.block_on(Fork::connect(&options))?))
         },
         methods,
     )
