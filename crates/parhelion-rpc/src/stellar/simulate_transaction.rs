@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{decode_xdr, to_result};
-use crate::RpcError;
+use crate::{Node, RpcError};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -400,7 +400,8 @@ fn b64(value: &impl WriteXdr) -> Result<String, parhelion_engine::xdr::Error> {
     value.to_xdr_base64(Limits::none())
 }
 
-pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, RpcError> {
+pub(super) fn handle(node: &mut Node, params: Option<Value>) -> Result<Value, RpcError> {
+    let fork = &node.fork;
     let params = crate::params::<Params>(params)?;
     let response = read_request(params).and_then(|request| simulate(fork, request));
     let mut response = response.unwrap_or_else(|error| Response {

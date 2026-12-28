@@ -1,6 +1,9 @@
-//! Each read method against the official API reference
+//! Each method against the official API reference
 //! (<https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods>): field names, JSON
 //! types, base64 XDR that decodes to the documented type, and the shape of errors.
+//!
+//! `sendTransaction` and `getTransaction` need an account whose key the test holds, so they are
+//! checked on the fork only, with a local account added to it.
 //!
 //! The server runs on a fork pinned to a mainnet ledger recorded in `tests/fixtures/mainnet/`,
 //! with no remote to reach, so these tests need no network. To record a newer ledger, run
@@ -11,15 +14,17 @@ mod common;
 use std::fs;
 
 use parhelion_engine::xdr::{
-    DiagnosticEvent, LedgerCloseMeta, LedgerEntryData, LedgerEntryExt, LedgerHeader, LedgerKey,
-    Limits, ReadXdr, ScVal, SorobanAuthorizationEntry, SorobanTransactionData,
+    ContractEvent, DiagnosticEvent, LedgerCloseMeta, LedgerEntryData, LedgerEntryExt, LedgerHeader,
+    LedgerKey, Limits, ReadXdr, ScVal, SorobanAuthorizationEntry, SorobanTransactionData,
+    TransactionEnvelope, TransactionEvent, TransactionMeta, TransactionResult,
 };
 use parhelion_engine::ForkOptions;
 use serde_json::{json, Value};
 
 use common::{
-    account, b64, call, extend, fixture_dir, mainnet_url, missing_key, offline, post, restore,
-    serve, ttl_operation, usdc_call, usdc_instance, USDC_ISSUER,
+    account, b64, call, extend, fixture_dir, holder_transfer, mainnet_url, missing_key, offline,
+    offline_with_holder, post, restore, serve, ttl_operation, usdc_call, usdc_instance,
+    USDC_ISSUER,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +34,7 @@ enum Type {
     Integer,
     Array,
     Object,
+    Bool,
     StringOrNull,
 }
 
@@ -40,6 +46,7 @@ impl Type {
             Type::Integer => value.is_u64() || value.is_i64(),
             Type::Array => value.is_array(),
             Type::Object => value.is_object(),
+            Type::Bool => value.is_boolean(),
             Type::StringOrNull => value.is_string() || value.is_null(),
         }
     }
@@ -355,6 +362,174 @@ async fn simulate_transaction(url: &str) {
     positional_params_are_refused(url, "simulateTransaction").await;
 }
 
+fn check_sent(context: &str, sent: &Value) {
+    check_object(
+        context,
+        sent,
+        &[
+            ("status", Type::String, REQUIRED),
+            ("hash", Type::String, REQUIRED),
+            ("latestLedger", Type::Integer, REQUIRED),
+            ("latestLedgerCloseTime", Type::String, REQUIRED),
+            ("errorResultXdr", Type::String, OPTIONAL),
+            ("diagnosticEventsXdr", Type::Array, OPTIONAL),
+        ],
+    );
+    let status = sent["status"].as_str().unwrap();
+    assert!(
+        ["PENDING", "DUPLICATE", "TRY_AGAIN_LATER", "ERROR"].contains(&status),
+        "{context}: status {status}"
+    );
+    let hash = sent["hash"].as_str().unwrap();
+    assert!(
+        hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()),
+        "{context}: hash {hash}"
+    );
+    unix_seconds(context, &sent["latestLedgerCloseTime"]);
+    // Only an ERROR carries the result.
+    assert_eq!(
+        sent.get("errorResultXdr").is_some(),
+        status == "ERROR",
+        "{context}"
+    );
+    if let Some(result) = sent.get("errorResultXdr") {
+        xdr::<TransactionResult>(context, result);
+    }
+    for event in sent["diagnosticEventsXdr"].as_array().into_iter().flatten() {
+        xdr::<DiagnosticEvent>(context, event);
+    }
+}
+
+async fn send(url: &str, transaction: &str) -> Value {
+    let body = post(url, "sendTransaction", json!({"transaction": transaction})).await;
+    let sent = result("sendTransaction", &body);
+    check_sent("sendTransaction", &sent);
+    sent
+}
+
+async fn send_transaction(url: &str) {
+    let transfer = holder_transfer(url, 1, 2).await;
+    assert_eq!(send(url, &transfer).await["status"], "PENDING");
+    assert_eq!(send(url, &transfer).await["status"], "DUPLICATE");
+    // The sequence number is used now.
+    let stale = holder_transfer(url, 2, 2).await;
+    assert_eq!(send(url, &stale).await["status"], "ERROR");
+    send_transaction_errors(url).await;
+}
+
+/// Requests that submit nothing, so they can go to mainnet too.
+async fn send_transaction_errors(url: &str) {
+    let unreadable = post(url, "sendTransaction", json!({"transaction": "AAAA"})).await;
+    assert_eq!(
+        error("unreadable", &unreadable, INVALID_PARAMS),
+        "invalid_xdr"
+    );
+    let missing = post(url, "sendTransaction", json!({})).await;
+    error("no transaction", &missing, INVALID_PARAMS);
+    positional_params_are_refused(url, "sendTransaction").await;
+}
+
+fn check_receipt(context: &str, receipt: &Value) {
+    check_object(
+        context,
+        receipt,
+        &[
+            ("latestLedger", Type::Integer, REQUIRED),
+            ("latestLedgerCloseTime", Type::String, REQUIRED),
+            ("oldestLedger", Type::Integer, REQUIRED),
+            ("oldestLedgerCloseTime", Type::String, REQUIRED),
+            ("status", Type::String, REQUIRED),
+            ("txHash", Type::String, REQUIRED),
+            ("applicationOrder", Type::Integer, OPTIONAL),
+            ("feeBump", Type::Bool, OPTIONAL),
+            ("feeBumpTxHash", Type::String, OPTIONAL),
+            ("innerTxHash", Type::String, OPTIONAL),
+            ("envelopeXdr", Type::String, OPTIONAL),
+            ("resultXdr", Type::String, OPTIONAL),
+            ("resultMetaXdr", Type::String, OPTIONAL),
+            ("diagnosticEventsXdr", Type::Array, OPTIONAL),
+            ("events", Type::Object, OPTIONAL),
+            ("ledger", Type::Integer, OPTIONAL),
+            ("createdAt", Type::String, OPTIONAL),
+        ],
+    );
+    let status = receipt["status"].as_str().unwrap();
+    assert!(
+        ["SUCCESS", "FAILED", "NOT_FOUND"].contains(&status),
+        "{context}: status {status}"
+    );
+    unix_seconds(context, &receipt["latestLedgerCloseTime"]);
+    unix_seconds(context, &receipt["oldestLedgerCloseTime"]);
+    if status == "NOT_FOUND" {
+        return;
+    }
+    for field in ["applicationOrder", "feeBump", "ledger", "createdAt"] {
+        assert!(receipt.get(field).is_some(), "{context}: missing {field}");
+    }
+    unix_seconds(context, &receipt["createdAt"]);
+    xdr::<TransactionEnvelope>(context, &receipt["envelopeXdr"]);
+    xdr::<TransactionResult>(context, &receipt["resultXdr"]);
+    xdr::<TransactionMeta>(context, &receipt["resultMetaXdr"]);
+    for event in receipt["diagnosticEventsXdr"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        xdr::<DiagnosticEvent>(context, event);
+    }
+    let events = &receipt["events"];
+    check_object(
+        context,
+        events,
+        &[
+            ("transactionEventsXdr", Type::Array, OPTIONAL),
+            ("contractEventsXdr", Type::Array, OPTIONAL),
+        ],
+    );
+    for event in events["transactionEventsXdr"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        xdr::<TransactionEvent>(context, event);
+    }
+    // One list of events per operation.
+    for operation in events["contractEventsXdr"].as_array().into_iter().flatten() {
+        let operation = operation
+            .as_array()
+            .unwrap_or_else(|| panic!("{context}: not a list of events: {operation}"));
+        for event in operation {
+            xdr::<ContractEvent>(context, event);
+        }
+    }
+}
+
+async fn get_transaction(url: &str) {
+    let sent = send(url, &holder_transfer(url, 1, 2).await).await;
+    let body = post(url, "getTransaction", json!({"hash": sent["hash"]})).await;
+    let receipt = result("getTransaction", &body);
+    check_receipt("getTransaction", &receipt);
+    assert_eq!(receipt["status"], "SUCCESS");
+    get_unknown_transaction(url).await;
+}
+
+async fn get_unknown_transaction(url: &str) {
+    let body = post(url, "getTransaction", json!({"hash": "00".repeat(32)})).await;
+    let unknown = result("getTransaction", &body);
+    check_receipt("getTransaction", &unknown);
+    assert_eq!(unknown["status"], "NOT_FOUND");
+
+    let short = post(url, "getTransaction", json!({"hash": "abc"})).await;
+    assert_eq!(
+        error("short hash", &short, INVALID_PARAMS),
+        "unexpected hash length (3)"
+    );
+    let not_hex = post(url, "getTransaction", json!({"hash": "zz".repeat(32)})).await;
+    let message = error("not hex", &not_hex, INVALID_PARAMS);
+    assert!(message.starts_with("incorrect hash: "), "{message}");
+    positional_params_are_refused(url, "getTransaction").await;
+}
+
 #[tokio::test]
 async fn get_health_conforms() {
     let (_fixture, url) = offline(None).await;
@@ -391,6 +566,18 @@ async fn simulate_transaction_conforms() {
     simulate_transaction(&url).await;
 }
 
+#[tokio::test]
+async fn send_transaction_conforms() {
+    let (_fixture, url) = offline_with_holder().await;
+    send_transaction(&url).await;
+}
+
+#[tokio::test]
+async fn get_transaction_conforms() {
+    let (_fixture, url) = offline_with_holder().await;
+    get_transaction(&url).await;
+}
+
 /// The checks themselves, against Stellar RPC on mainnet.
 #[tokio::test]
 #[ignore = "needs network access to a mainnet RPC"]
@@ -402,6 +589,8 @@ async fn the_checks_hold_for_mainnet_rpc() {
     get_latest_ledger(&url).await;
     get_ledger_entries(&url).await;
     simulate_transaction(&url).await;
+    send_transaction_errors(&url).await;
+    get_unknown_transaction(&url).await;
 }
 
 /// Replaces the fixture with mainnet's latest ledger and every entry the checks read.

@@ -7,12 +7,11 @@
 //! transaction signed for the fork valid on the remote network too. There is no friendbot: the
 //! field is left out, as the specification allows.
 
-use parhelion_engine::Fork;
 use serde::Serialize;
 use serde_json::Value;
 
 use super::to_result;
-use crate::RpcError;
+use crate::{Node, RpcError};
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,7 +20,8 @@ struct Network<'a> {
     protocol_version: u32,
 }
 
-pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, RpcError> {
+pub(super) fn handle(node: &mut Node, params: Option<Value>) -> Result<Value, RpcError> {
+    let fork = &node.fork;
     super::no_params(params)?;
     to_result(Network {
         passphrase: &fork.passphrase,

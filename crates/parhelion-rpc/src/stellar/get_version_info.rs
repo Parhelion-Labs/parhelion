@@ -5,12 +5,12 @@
 //! Clients require all five fields, `captiveCoreVersion` included. Parhelion runs no
 //! stellar-core, so that field names the Soroban host it runs contracts with instead.
 
-use parhelion_engine::{Fork, HOST_VERSION};
+use parhelion_engine::HOST_VERSION;
 use serde::Serialize;
 use serde_json::Value;
 
 use super::to_result;
-use crate::RpcError;
+use crate::{Node, RpcError};
 
 /// The commit this crate was built from, recorded by the build script.
 const COMMIT: &str = env!("PARHELION_COMMIT");
@@ -37,7 +37,8 @@ fn version_info(protocol_version: u32) -> VersionInfo {
     }
 }
 
-pub(super) fn handle(fork: &mut Fork, params: Option<Value>) -> Result<Value, RpcError> {
+pub(super) fn handle(node: &mut Node, params: Option<Value>) -> Result<Value, RpcError> {
+    let fork = &node.fork;
     super::no_params(params)?;
     to_result(version_info(fork.ledger_info().protocol_version))
 }

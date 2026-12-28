@@ -6,18 +6,19 @@ mod get_health;
 mod get_latest_ledger;
 mod get_ledger_entries;
 mod get_network;
+mod get_transaction;
 mod get_version_info;
+mod send_transaction;
 mod simulate_transaction;
 
 use parhelion_engine::xdr::{Limits, ReadXdr};
-use parhelion_engine::Fork;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Methods, RpcError};
+use crate::{Methods, Node, RpcError};
 
 /// Every Stellar RPC method the fork answers.
-pub fn stellar_methods() -> Methods<Fork> {
+pub fn stellar_methods() -> Methods<Node> {
     let mut methods = Methods::new();
     methods
         .register("getHealth", get_health::handle)
@@ -25,7 +26,9 @@ pub fn stellar_methods() -> Methods<Fork> {
         .register("getVersionInfo", get_version_info::handle)
         .register("getLatestLedger", get_latest_ledger::handle)
         .register("getLedgerEntries", get_ledger_entries::handle)
-        .register("simulateTransaction", simulate_transaction::handle);
+        .register("simulateTransaction", simulate_transaction::handle)
+        .register("sendTransaction", send_transaction::handle)
+        .register("getTransaction", get_transaction::handle);
     methods
 }
 
@@ -49,6 +52,28 @@ fn no_params(params: Option<Value>) -> Result<(), RpcError> {
     crate::params::<NoParams>(params).map(|_| ())
 }
 
+/// Only base64 XDR is answered for now.
+fn check_xdr_format(format: Option<&str>) -> Result<(), RpcError> {
+    match format {
+        None | Some("") | Some("base64") => Ok(()),
+        Some("json") => Err(RpcError::invalid_params(
+            "xdrFormat json is not supported yet; use base64",
+        )),
+        Some(other) => Err(RpcError::invalid_params(format!(
+            "got '{other}': expected base64, json for optional 'xdrFormat'"
+        ))),
+    }
+}
+
+/// What the fork cannot run, such as a classic operation, is the caller's to change; anything
+/// else is the fork's fault.
+fn engine_error(error: parhelion_engine::Error) -> RpcError {
+    match error {
+        parhelion_engine::Error::Unsupported(message) => RpcError::invalid_params(message),
+        other => RpcError::internal(other),
+    }
+}
+
 /// A method's result as JSON.
 fn to_result(value: impl Serialize) -> Result<Value, RpcError> {
     serde_json::to_value(value).map_err(RpcError::internal)
@@ -68,7 +93,7 @@ mod tests {
     }
 
     #[test]
-    fn registers_the_read_methods() {
+    fn registers_the_methods() {
         assert_eq!(
             stellar_methods().names(),
             [
@@ -76,7 +101,9 @@ mod tests {
                 "getLatestLedger",
                 "getLedgerEntries",
                 "getNetwork",
+                "getTransaction",
                 "getVersionInfo",
+                "sendTransaction",
                 "simulateTransaction"
             ]
         );
