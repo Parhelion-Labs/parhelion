@@ -136,6 +136,26 @@ RPC provider: `https://mainnet.sorobanrpc.com`, public and keyless; it publishes
 A run makes about 25 requests and has hit occasional connection timeouts, which the client
 retries once. Override with `PARHELION_MAINNET_RPC_URL`.
 
+## Compatibility tests
+
+Released Stellar clients, unmodified, against `parhelion start` on a live fork of mainnet. They run
+in CI (workflow `Compatibility`) on every pull request.
+
+- **stellar CLI** ([`tests/integration/stellar-cli.sh`](tests/integration/stellar-cli.sh), release
+  30.1.0). `stellar contract invoke` reads `decimals`, `name` and `balance` of the USDC contract,
+  and each must equal the same read made on mainnet RPC during the test. Then dev account 0
+  transfers 5 XLM to dev account 1 on the native XLM contract, and both balances must show it.
+  The CLI gets nothing but the RPC URL, the passphrase `getNetwork` returns, and the source account.
+
+```sh
+cargo build -p parhelion-cli
+tests/integration/run.sh tests/integration/stellar-cli.sh --fork mainnet
+```
+
+`run.sh` starts the node with the options after the test, waits for `getHealth`, runs the test,
+then lists the RPC methods it called, and fails if one of them is not implemented. It needs
+`curl`, `jq` and `stellar` on the `PATH` (or `STELLAR=<path to the binary>`).
+
 ## Development
 
 ```sh
