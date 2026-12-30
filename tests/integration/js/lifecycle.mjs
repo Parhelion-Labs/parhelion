@@ -3,6 +3,7 @@
 // balances back. Nothing in it is specific to Parhelion but the URL.
 //
 // PARHELION_URL: the node (default http://127.0.0.1:8000).
+// PARHELION_RESULTS: if set, a file the results are appended to, for comparing runs.
 import {
   Account,
   Address,
@@ -14,6 +15,7 @@ import {
   rpc,
   scValToNative,
 } from "@stellar/stellar-sdk";
+import { record } from "./results.mjs";
 
 const url = process.env.PARHELION_URL ?? "http://127.0.0.1:8000";
 const server = new rpc.Server(url, { allowHttp: url.startsWith("http://") });
@@ -65,6 +67,8 @@ const transfer = build(
 
 const simulation = await server.simulateTransaction(transfer);
 check(rpc.Api.isSimulationSuccess(simulation), `simulateTransaction: ${simulation.error}`);
+record(`transfer minResourceFee ${simulation.minResourceFee}`);
+record(`transfer transactionData ${simulation.transactionData.build().toXdr("base64")}`);
 const prepared = rpc.assembleTransaction(transfer, simulation).build();
 prepared.sign(sender);
 
@@ -78,6 +82,7 @@ for (let attempt = 0; result.status === rpc.Api.GetTransactionStatus.NOT_FOUND &
 }
 check(result.status === rpc.Api.GetTransactionStatus.SUCCESS, `getTransaction: ${result.status}`);
 console.log(`ok   transaction ${sent.hash}: SUCCESS in ledger ${result.ledger}`);
+record(`transfer ledger ${result.ledger}`);
 
 check(
   result.returnValue?.type === "scvVoid",
@@ -86,6 +91,8 @@ check(
 const sequence = (await server.getAccount(sender.publicKey())).sequenceNumber();
 check(sequence === prepared.sequence, `sender sequence ${sequence}, expected ${prepared.sequence}`);
 console.log(`ok   transfer returned void, sender sequence now ${sequence}`);
+record(`transfer returnValue ${result.returnValue.toXdr("base64")}`);
+record(`transfer sender sequence ${sequence}`);
 
 const fee = BigInt(result.resultXdr.feeCharged);
 const senderAfter = await balance(sender.publicKey());
@@ -102,3 +109,6 @@ console.log(
   `ok   XLM transfer of ${amount} stroops: receiver ${receiverBefore} -> ${receiverAfter},` +
     ` sender ${senderBefore} -> ${senderAfter} (fee ${fee})`,
 );
+record(`transfer feeCharged ${fee}`);
+record(`XLM receiver ${receiverBefore} -> ${receiverAfter}`);
+record(`XLM sender ${senderBefore} -> ${senderAfter}`);

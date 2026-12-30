@@ -4,7 +4,9 @@
 //
 // PARHELION_URL: the node (default http://127.0.0.1:8000).
 // MAINNET_RPC_URL: where the expected values come from (default https://mainnet.sorobanrpc.com).
+// PARHELION_RESULTS: if set, a file the fork's results are appended to, for comparing runs.
 import { Account, BASE_FEE, Contract, TransactionBuilder, rpc, scValToNative } from "@stellar/stellar-sdk";
+import { record } from "./results.mjs";
 
 const forkUrl = process.env.PARHELION_URL ?? "http://127.0.0.1:8000";
 const mainnetUrl = process.env.MAINNET_RPC_URL ?? "https://mainnet.sorobanrpc.com";
@@ -50,6 +52,7 @@ let failed = false;
 for (const [name, contract, method] of reads) {
   const expected = await simulate(mainnet, contract, method);
   const actual = await simulate(fork, contract, method);
+  record(`${name} ${method}: ${actual.toXdr("base64")}`);
   if (actual.toXdr("base64") === expected.toXdr("base64")) {
     console.log(`ok   ${name} ${method}: ${show(actual)}, as on mainnet`);
   } else {
