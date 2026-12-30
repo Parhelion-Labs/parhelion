@@ -61,8 +61,12 @@ async fn the_read_methods_answer_with_the_same_fields_as_mainnet_rpc() {
         "getLatestLedger",
     ] {
         let ours = call(&fork, method).await;
-        let theirs = call(&mainnet, method).await;
-        assert_eq!(shape(&ours), shape(&theirs), "{method}");
+        let mut theirs = shape(&call(&mainnet, method).await);
+        // Fields Stellar RPC 30.1 added to getVersionInfo, which the reference does not list.
+        for field in ["methods", "limits", "retention"] {
+            theirs.remove(field);
+        }
+        assert_eq!(shape(&ours), theirs, "{method}");
     }
 }
 
