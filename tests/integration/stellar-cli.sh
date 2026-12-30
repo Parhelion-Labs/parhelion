@@ -7,6 +7,7 @@
 # STELLAR: the stellar binary (default stellar).
 # PARHELION_URL: the node (default http://127.0.0.1:8000).
 # MAINNET_RPC_URL: where the expected values come from (default https://mainnet.sorobanrpc.com).
+# PARHELION_RESULTS: if set, a file the fork's results are appended to, for comparing runs.
 set -euo pipefail
 
 stellar=${STELLAR:-stellar}
@@ -34,6 +35,10 @@ invoke() {
     --source-account "$source" "$@"
 }
 
+record() {
+  if [[ -n ${PARHELION_RESULTS:-} ]]; then echo "cli $*" >>"$PARHELION_RESULTS"; fi
+}
+
 fail() {
   echo "FAIL $*" >&2
   exit 1
@@ -46,6 +51,7 @@ read_usdc() {
   actual=$(invoke "$fork" "$passphrase" "$dev0" --id "$usdc" -- "$@")
   [[ $actual == "$expected" ]] || fail "USDC $*: fork $actual, mainnet $expected"
   echo "ok   USDC $*: $actual, as on mainnet"
+  record "USDC $*: $actual"
 }
 
 xlm_balance() {
@@ -72,3 +78,5 @@ receiver_after=$(xlm_balance "$dev1")
   fail "sender: $sender_before - $amount and a fee, got $sender_after"
 echo "ok   XLM transfer of $amount stroops: receiver $receiver_before -> $receiver_after," \
   "sender $sender_before -> $sender_after"
+record "XLM receiver $receiver_before -> $receiver_after"
+record "XLM sender $sender_before -> $sender_after"

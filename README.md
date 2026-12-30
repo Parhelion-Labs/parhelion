@@ -166,6 +166,16 @@ then lists the RPC methods it called, and fails if one of them is not implemente
 `curl`. The CLI test also needs `jq` and `stellar` (or `STELLAR=<path to the binary>`), the SDK
 test Node.js 22.12 or later.
 
+`pinned-repeat.sh` checks that a pinned ledger makes runs reproducible. It pins the live mainnet
+ledger, runs both tests, restarts the node with the same ledger and cache directory, and runs them
+again. Each test records its return values, the transfer's `transactionData` and
+`minResourceFee`, and the final balances; the two runs must record the same. A proxy between the
+node and mainnet RPC counts the provider calls of each run, and the second must make fewer.
+
+```sh
+tests/integration/pinned-repeat.sh
+```
+
 ## Development
 
 ```sh
