@@ -1,0 +1,11 @@
+{
+  "name": "parhelion-js-sdk-compatibility",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "17.5.0"
+  }
+}
