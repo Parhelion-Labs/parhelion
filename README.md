@@ -146,15 +146,25 @@ in CI (workflow `Compatibility`) on every pull request.
   and each must equal the same read made on mainnet RPC during the test. Then dev account 0
   transfers 5 XLM to dev account 1 on the native XLM contract, and both balances must show it.
   The CLI gets nothing but the RPC URL, the passphrase `getNetwork` returns, and the source account.
+- **JavaScript SDK** ([`tests/integration/js/`](tests/integration/js), `@stellar/stellar-sdk`
+  17.5.0). A script written as for any Soroban RPC builds the same transfer, then runs
+  `simulateTransaction`, `assembleTransaction`, signs, `sendTransaction` and polls
+  `getTransaction` until `SUCCESS`. The receiver must gain exactly the amount and the sender lose
+  the amount plus the fee charged. A second script reads the Blend pool and the Soroswap XLM/USDC
+  pair through the SDK and compares each return value with mainnet RPC.
 
 ```sh
 cargo build -p parhelion-cli
 tests/integration/run.sh tests/integration/stellar-cli.sh --fork mainnet
+
+npm ci --prefix tests/integration/js
+tests/integration/run.sh tests/integration/js-sdk.sh --fork mainnet
 ```
 
 `run.sh` starts the node with the options after the test, waits for `getHealth`, runs the test,
 then lists the RPC methods it called, and fails if one of them is not implemented. It needs
-`curl`, `jq` and `stellar` on the `PATH` (or `STELLAR=<path to the binary>`).
+`curl`. The CLI test also needs `jq` and `stellar` (or `STELLAR=<path to the binary>`), the SDK
+test Node.js 22.12 or later.
 
 ## Development
 
