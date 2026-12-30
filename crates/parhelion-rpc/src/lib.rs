@@ -20,7 +20,7 @@ mod server;
 mod stellar;
 mod worker;
 
-pub use jsonrpc::RpcError;
+pub use jsonrpc::{RpcError, PROVIDER_ERROR};
 pub use methods::{params, Handler, Methods};
 pub use node::Node;
 pub use server::{shutdown_signal, CallRecord, Server, ServerOptions, DEFAULT_HOST, DEFAULT_PORT};

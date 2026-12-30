@@ -279,14 +279,33 @@ fn go_name(kind: OperationType) -> String {
     format!("OperationType{}", kind.name())
 }
 
-fn simulate(fork: &Fork, request: Request) -> Result<Response, String> {
-    let error = |error| match error {
-        Error::Fetch(error) => format!(
-            "could not read the ledger state at ledger {}: {error}",
-            fork.clock.now().sequence
-        ),
-        Error::Simulation(error) => format!("{error:#}"),
-        other => other.to_string(),
+/// Why a simulation has no result.
+enum Failure {
+    /// The request or the simulation: reported in the response's `error`, as Stellar RPC does.
+    InResponse(String),
+    /// The RPC provider: the transaction is not to blame, so a JSON-RPC error.
+    Provider(RpcError),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Failure::InResponse(error)
+    }
+}
+
+fn simulate(fork: &Fork, request: Request) -> Result<Response, Failure> {
+    let error = |error: Error| {
+        if let Some(message) = fork.provider_message(&error) {
+            return Failure::Provider(RpcError::provider(message));
+        }
+        Failure::InResponse(match error {
+            Error::Fetch(error) => format!(
+                "could not read the ledger state at ledger {}: {error}",
+                fork.clock.now().sequence
+            ),
+            Error::Simulation(error) => format!("{error:#}"),
+            other => other.to_string(),
+        })
     };
     let response = match request {
         Request::Invoke(invocation) => {
@@ -315,7 +334,7 @@ fn simulate(fork: &Fork, request: Request) -> Result<Response, String> {
             ttl_response(&data, None)
         }
     };
-    response.map_err(|error| error.to_string())
+    response.map_err(|error| Failure::InResponse(error.to_string()))
 }
 
 /// The response to `ExtendFootprintTtl` or `RestoreFootprint`: no results, events or changes.
@@ -403,11 +422,17 @@ fn b64(value: &impl WriteXdr) -> Result<String, parhelion_engine::xdr::Error> {
 pub(super) fn handle(node: &mut Node, params: Option<Value>) -> Result<Value, RpcError> {
     let fork = &node.fork;
     let params = crate::params::<Params>(params)?;
-    let response = read_request(params).and_then(|request| simulate(fork, request));
-    let mut response = response.unwrap_or_else(|error| Response {
-        error: Some(error),
-        ..Default::default()
-    });
+    let response = read_request(params)
+        .map_err(Failure::from)
+        .and_then(|request| simulate(fork, request));
+    let mut response = match response {
+        Ok(response) => response,
+        Err(Failure::Provider(error)) => return Err(error),
+        Err(Failure::InResponse(error)) => Response {
+            error: Some(error),
+            ..Default::default()
+        },
+    };
     // Stellar RPC sends 0 when it fails before reading the ledger; the fork always knows it.
     response.latest_ledger = fork.clock.now().sequence;
     to_result(response)

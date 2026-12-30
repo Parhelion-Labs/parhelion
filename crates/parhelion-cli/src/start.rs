@@ -64,7 +64,7 @@ pub async fn run(args: Args) -> Result<ExitCode> {
 
     let worker = spawn_fork(options, stellar_methods())
         .await
-        .map_err(|error| start_error(error, &rpc_url))?;
+        .map_err(|error| start_error(error, &rpc_url, args.fork.fork))?;
     let network = call(&worker, "getNetwork").await?;
     let latest = call(&worker, "getLatestLedger").await?;
 
@@ -100,7 +100,7 @@ pub async fn run(args: Args) -> Result<ExitCode> {
 }
 
 /// A startup failure. When the remote is to blame, says so in one line and what to do about it.
-fn start_error(error: parhelion_rpc::Error, rpc_url: &str) -> anyhow::Error {
+fn start_error(error: parhelion_rpc::Error, rpc_url: &str, network: Network) -> anyhow::Error {
     let remote = match &error {
         parhelion_rpc::Error::Start(source) => source
             .downcast_ref::<parhelion_engine::Error>()
@@ -110,17 +110,14 @@ fn start_error(error: parhelion_rpc::Error, rpc_url: &str) -> anyhow::Error {
     let Some(remote) = remote else {
         return anyhow!(error);
     };
-    if remote.is_rate_limited() {
-        anyhow!(
-            "the RPC provider {rpc_url} is limiting requests (HTTP 429). Wait and retry, or use \
-             another provider with --rpc-url <URL>"
-        )
-    } else {
-        anyhow!(
+    let variable = network.rpc_url_variable();
+    match remote.provider_message(Some(variable)) {
+        Some(message) => anyhow!(message),
+        None => anyhow!(
             "could not load the forked ledger from the RPC provider {rpc_url}: {}. Check the \
-             URL, or use another provider with --rpc-url <URL>",
+             URL, or use another provider: pass --rpc-url <URL> or set {variable}",
             root_cause(remote)
-        )
+        ),
     }
 }
 

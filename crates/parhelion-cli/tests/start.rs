@@ -10,11 +10,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use parhelion_engine::xdr::{
-    LedgerEntryData, LedgerKey, LedgerKeyAccount, Limits, ReadXdr, WriteXdr,
+    ContractDataDurability, LedgerEntryData, LedgerKey, LedgerKeyAccount, LedgerKeyContractData,
+    Limits, ReadXdr, ScVal, WriteXdr,
 };
 use parhelion_engine::{DevAccount, DEV_ACCOUNT_BALANCE, MAINNET_PASSPHRASE};
 use serde_json::{json, Value};
 use tempfile::TempDir;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const UNREACHABLE: &str = "http://127.0.0.1:9";
 
@@ -29,16 +32,14 @@ struct Node {
 
 impl Node {
     fn start(extra: &[&str]) -> Self {
+        Self::start_behind(UNREACHABLE, extra)
+    }
+
+    /// On the recorded ledger, with `rpc_url` as the remote for anything it lacks.
+    fn start_behind(rpc_url: &str, extra: &[&str]) -> Self {
         let (cache, ledger) = recorded_ledger();
         let mut child = Command::new(env!("CARGO_BIN_EXE_parhelion"))
-            .args([
-                "start",
-                "--port",
-                "0",
-                "--verbose",
-                "--rpc-url",
-                UNREACHABLE,
-            ])
+            .args(["start", "--port", "0", "--verbose", "--rpc-url", rpc_url])
             .args(["--pin-ledger", &ledger.to_string()])
             .arg("--cache-dir")
             .arg(cache.path())
@@ -103,8 +104,9 @@ impl Node {
             .collect()
     }
 
-    async fn call(&self, method: &str, params: Value) -> Value {
-        let response: Value = reqwest::Client::new()
+    /// The whole JSON-RPC response.
+    async fn post(&self, method: &str, params: Value) -> Value {
+        reqwest::Client::new()
             .post(&self.url)
             .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
             .send()
@@ -112,7 +114,11 @@ impl Node {
             .unwrap()
             .json()
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn call(&self, method: &str, params: Value) -> Value {
+        let response = self.post(method, params).await;
         response
             .get("result")
             .unwrap_or_else(|| panic!("{method}: {response}"))
@@ -226,6 +232,83 @@ fn an_unreachable_provider_is_named_with_the_way_out() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains(&format!("RPC provider {UNREACHABLE}")) && stderr.contains("--rpc-url"),
+        "{stderr}"
+    );
+}
+
+async fn rate_limited_provider() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// `parhelion start` with `args`, expected to fail; what it printed to stderr.
+fn failed_start(args: &[&str], env: &[(&str, &str)]) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_parhelion"))
+        .args(["start", "--port", "0"])
+        .args(args)
+        .envs(env.iter().copied())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("parhelion start kept running instead of failing");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[tokio::test]
+async fn a_rate_limited_provider_reads_the_same_at_startup_and_over_rpc() {
+    let provider = rate_limited_provider().await;
+    let expected = format!(
+        "the RPC provider {} is limiting requests (HTTP 429). Wait and retry, or use another \
+         provider: pass --rpc-url <URL> or set PARHELION_MAINNET_RPC_URL",
+        provider.uri()
+    );
+
+    let stderr = failed_start(&["--rpc-url", &provider.uri()], &[]);
+    assert_eq!(stderr.trim(), format!("Error: {expected}"));
+
+    // A pinned node starts from disk; only a key it lacks reaches the provider.
+    let node = Node::start_behind(&provider.uri(), &[]);
+    // A Blend pool: not in the recorded ledger.
+    let lacking = LedgerKey::ContractData(LedgerKeyContractData {
+        contract: "CBAKAZUEJBAFA2DCGBRS2WKJT3FNIMJBHTFL76AY7XMAVEINQNNIQWAO"
+            .parse()
+            .unwrap(),
+        key: ScVal::LedgerKeyContractInstance,
+        durability: ContractDataDurability::Persistent,
+    })
+    .to_xdr_base64(Limits::none())
+    .unwrap();
+    let response = node
+        .post("getLedgerEntries", json!({"keys": [lacking]}))
+        .await;
+    assert_eq!(
+        response["error"]["code"],
+        parhelion_rpc::PROVIDER_ERROR,
+        "{response}"
+    );
+    assert_eq!(response["error"]["message"], expected.as_str());
+}
+
+#[tokio::test]
+async fn the_provider_variable_replaces_the_default_provider() {
+    let provider = rate_limited_provider().await;
+    let stderr = failed_start(&[], &[("PARHELION_MAINNET_RPC_URL", &provider.uri())]);
+    assert!(
+        stderr.contains(&format!("the RPC provider {} ", provider.uri())),
         "{stderr}"
     );
 }

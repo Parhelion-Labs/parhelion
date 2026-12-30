@@ -3,7 +3,9 @@
 //!
 //! Spec: <https://developers.stellar.org/docs/data/apis/rpc/api-reference/methods/getLedgerEntries>
 
+use parhelion_engine::rpc_url_variable;
 use parhelion_engine::xdr::{LedgerKey, Limits, WriteXdr};
+use parhelion_state::fetcher::FetchError;
 use parhelion_state::store::{Entry, LayeredStore, RemoteSource};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -41,10 +43,12 @@ struct LedgerEntryResult {
     ext_xdr: String,
 }
 
+/// `url_variable` names the environment variable to suggest when the RPC provider fails.
 fn get_ledger_entries<R: RemoteSource>(
     store: &LayeredStore<R>,
     latest_ledger: u32,
     params: Params,
+    url_variable: Option<&str>,
 ) -> Result<LedgerEntries, RpcError> {
     match params.xdr_format.as_deref() {
         None | Some("base64") => {}
@@ -75,7 +79,12 @@ fn get_ledger_entries<R: RemoteSource>(
         .map(|(index, key)| decode_key(index, key))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let entries = store.entries(&keys).map_err(RpcError::internal)?;
+    let entries = store.entries(&keys).map_err(|error| match &error {
+        FetchError::Remote(remote) => remote
+            .provider_message(url_variable)
+            .map_or_else(|| RpcError::internal(&error), RpcError::provider),
+        _ => RpcError::internal(error),
+    })?;
 
     let entries = keys
         .into_iter()
@@ -121,6 +130,7 @@ pub(super) fn handle(node: &mut Node, params: Option<Value>) -> Result<Value, Rp
         &fork.store,
         fork.clock.now().sequence,
         params,
+        rpc_url_variable(&fork.passphrase),
     )?)
 }
 
@@ -250,7 +260,7 @@ mod tests {
         store: &LayeredStore<R>,
         params: Value,
     ) -> Result<LedgerEntries, RpcError> {
-        get_ledger_entries(store, LATEST, crate::params(Some(params))?)
+        get_ledger_entries(store, LATEST, crate::params(Some(params))?, None)
     }
 
     fn keys_of(result: &LedgerEntries) -> Vec<LedgerKey> {
@@ -280,7 +290,12 @@ mod tests {
         let remote = remote([account(1, 7), data(2, 5000)].map(|e| (key_of(&e), e)));
         let store = LayeredStore::new(&remote);
 
-        let result = get_ledger_entries(&store, LATEST, request(&[account_key(1), data_key(2)]));
+        let result = get_ledger_entries(
+            &store,
+            LATEST,
+            request(&[account_key(1), data_key(2)]),
+            None,
+        );
 
         let (account_entry, _) = account(1, 7);
         let (data_entry, _) = data(2, 5000);
@@ -313,7 +328,7 @@ mod tests {
         let store = LayeredStore::new(&remote);
         let keys: Vec<_> = (1..=5).map(account_key).collect();
 
-        let result = get_ledger_entries(&store, LATEST, request(&keys)).unwrap();
+        let result = get_ledger_entries(&store, LATEST, request(&keys), None).unwrap();
 
         assert_eq!(keys_of(&result), keys);
         assert_eq!(calls(&remote), 1);
@@ -324,9 +339,9 @@ mod tests {
         let remote = remote([(account_key(1), account(1, 1))]);
         let store = LayeredStore::new(&remote);
         let keys = [account_key(1), account_key(2)];
-        get_ledger_entries(&store, LATEST, request(&keys)).unwrap();
+        get_ledger_entries(&store, LATEST, request(&keys), None).unwrap();
 
-        let result = get_ledger_entries(&store, LATEST, request(&keys)).unwrap();
+        let result = get_ledger_entries(&store, LATEST, request(&keys), None).unwrap();
 
         assert_eq!(keys_of(&result), [account_key(1)]);
         assert_eq!(calls(&remote), 1);
@@ -338,7 +353,7 @@ mod tests {
         let store = LayeredStore::new(&remote);
         store.write_local(account_key(1), Some(account(1, 999)));
 
-        let result = get_ledger_entries(&store, LATEST, request(&[account_key(1)])).unwrap();
+        let result = get_ledger_entries(&store, LATEST, request(&[account_key(1)]), None).unwrap();
 
         let (local, _) = account(1, 999);
         assert_eq!(result.entries[0].xdr, b64(&local.data));
@@ -351,7 +366,7 @@ mod tests {
         let store = LayeredStore::new(&remote);
         store.write_local(account_key(1), None);
 
-        let result = get_ledger_entries(&store, LATEST, request(&[account_key(1)])).unwrap();
+        let result = get_ledger_entries(&store, LATEST, request(&[account_key(1)]), None).unwrap();
 
         assert!(result.entries.is_empty());
         assert_eq!(calls(&remote), 0);
@@ -362,8 +377,13 @@ mod tests {
         let remote = remote([(account_key(1), account(1, 1))]);
         let store = LayeredStore::new(&remote);
 
-        let result =
-            get_ledger_entries(&store, LATEST, request(&[account_key(9), account_key(1)])).unwrap();
+        let result = get_ledger_entries(
+            &store,
+            LATEST,
+            request(&[account_key(9), account_key(1)]),
+            None,
+        )
+        .unwrap();
 
         assert_eq!(keys_of(&result), [account_key(1)]);
         assert_eq!(result.latest_ledger, LATEST);
@@ -374,7 +394,7 @@ mod tests {
         let remote = remote([(data_key(1), data(1, 0))]);
         let store = LayeredStore::new(&remote);
 
-        let result = get_ledger_entries(&store, LATEST, request(&[data_key(1)])).unwrap();
+        let result = get_ledger_entries(&store, LATEST, request(&[data_key(1)]), None).unwrap();
 
         assert_eq!(result.entries.len(), 1);
         assert_eq!(result.entries[0].live_until_ledger_seq, Some(0));
@@ -449,8 +469,8 @@ mod tests {
             key_hash: Hash([1; 32]),
         });
         let remote = remote([]);
-        let error =
-            get_ledger_entries(&LayeredStore::new(&remote), LATEST, request(&[ttl])).unwrap_err();
+        let error = get_ledger_entries(&LayeredStore::new(&remote), LATEST, request(&[ttl]), None)
+            .unwrap_err();
         assert_eq!(error.code, INVALID_PARAMS);
         assert!(error
             .message
@@ -461,8 +481,8 @@ mod tests {
     fn more_than_200_keys_are_refused() {
         let keys: Vec<_> = (0..=MAX_KEYS).map(|_| account_key(1)).collect();
         let remote = remote([]);
-        let error =
-            get_ledger_entries(&LayeredStore::new(&remote), LATEST, request(&keys)).unwrap_err();
+        let error = get_ledger_entries(&LayeredStore::new(&remote), LATEST, request(&keys), None)
+            .unwrap_err();
         assert_eq!(error.code, INVALID_PARAMS);
         assert!(error
             .message
@@ -474,7 +494,9 @@ mod tests {
     fn exactly_200_keys_are_accepted() {
         let keys: Vec<_> = (0..MAX_KEYS).map(|_| account_key(1)).collect();
         let remote = remote([]);
-        assert!(get_ledger_entries(&LayeredStore::new(&remote), LATEST, request(&keys)).is_ok());
+        assert!(
+            get_ledger_entries(&LayeredStore::new(&remote), LATEST, request(&keys), None).is_ok()
+        );
     }
 
     #[test]
@@ -499,6 +521,7 @@ mod tests {
             &LayeredStore::new(&remote),
             LATEST,
             request(&[account_key(1)]),
+            None,
         )
         .unwrap_err();
         assert_eq!(error.code, INTERNAL_ERROR);

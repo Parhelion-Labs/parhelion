@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use parhelion_engine::xdr::{AccountId, ContractEventBody, LedgerKey, Limits, ScAddress, WriteXdr};
 use parhelion_engine::{invoke_contract, Fork, ForkOptions, Simulation};
 
-use crate::fork::ForkArgs;
+use crate::fork::{provider_error, ForkArgs};
 use crate::{args, format};
 
 /// An account that need not exist: fine for calls that require no authorization.
@@ -49,14 +49,17 @@ pub async fn run(args: Args) -> Result<ExitCode> {
         dev_accounts: false,
         on_fetch: None,
     })
-    .await?;
+    .await
+    .map_err(|error| provider_error(error, args.fork.fork))?;
     let ledger = fork.ledger_info();
     println!(
         "ledger {} (protocol {}) via {rpc_url}",
         ledger.sequence_number, ledger.protocol_version
     );
 
-    let simulation = fork.simulate(host_function, &source)?;
+    let simulation = fork
+        .simulate(host_function, &source)
+        .map_err(|error| provider_error(error, args.fork.fork))?;
     if args.verbose {
         let source = match args.fork.pin_ledger {
             Some(ledger) => format!("the cache of ledger {ledger} or {rpc_url}"),

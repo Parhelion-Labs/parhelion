@@ -64,6 +64,14 @@ pub async fn offline(block_time: Option<Duration>) -> (TempDir, String) {
     (dir, url)
 }
 
+/// A server on the recorded ledger whose remote is `rpc_url`, for keys the fixture lacks.
+pub async fn recorded_behind(rpc_url: &str) -> (TempDir, String) {
+    let (dir, mut options) = offline_options(None);
+    options.rpc_url = rpc_url.to_owned();
+    let url = serve(options).await;
+    (dir, url)
+}
+
 /// [`offline`], with the holder's account and USDC added to the fork.
 pub async fn offline_with_holder() -> (TempDir, String) {
     let (dir, options) = offline_options(None);

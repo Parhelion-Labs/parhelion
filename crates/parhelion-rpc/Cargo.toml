@@ -23,6 +23,7 @@ reqwest = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
+wiremock = { workspace = true }
 
 [lints]
 workspace = true
