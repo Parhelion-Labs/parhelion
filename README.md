@@ -9,22 +9,32 @@ the like) are not run.
 
 ## Quickstart
 
+Download the binary for your platform from the
+[latest release](https://github.com/Parhelion-Labs/parhelion/releases/latest) and start a fork of
+mainnet. On a Mac with Apple silicon:
+
 ```sh
-cargo install --locked --git https://github.com/Parhelion-Labs/parhelion --tag v0.2.0 parhelion-cli
-parhelion start --fork mainnet
+curl -sL https://github.com/Parhelion-Labs/parhelion/releases/latest/download/parhelion-aarch64-apple-darwin.tar.gz | tar xz
+./parhelion-aarch64-apple-darwin/parhelion start --fork mainnet
 ```
 
-Then change one URL in the client, and take the passphrase from `getNetwork` (the node prints it):
+The other archives are `parhelion-x86_64-apple-darwin` (Intel Mac),
+`parhelion-x86_64-unknown-linux-gnu` and `parhelion-aarch64-unknown-linux-gnu`. A binary
+downloaded with a browser on macOS is quarantined: clear it with
+`xattr -dr com.apple.quarantine <extracted folder>`. With Rust installed, build it instead:
+`cargo install --locked --git https://github.com/Parhelion-Labs/parhelion --tag v0.2.0 parhelion-cli`.
+
+Then change one URL in the client, and take the passphrase from `getNetwork` (the node prints it,
+with the dev accounts to sign with):
 
 ```sh
-stellar network add parhelion --rpc-url http://127.0.0.1:8000 \
-  --network-passphrase "Parhelion Fork Network ; mainnet"
-stellar contract invoke --network parhelion --source <dev account secret> \
+stellar contract invoke --rpc-url http://localhost:8000 \
+  --network-passphrase "Parhelion Fork Network ; mainnet" --source-account <dev account secret> \
   --id CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75 -- decimals
 ```
 
 ```js
-const server = new rpc.Server("http://127.0.0.1:8000", { allowHttp: true });
+const server = new rpc.Server("http://localhost:8000", { allowHttp: true });
 const { passphrase } = await server.getNetwork();
 ```
 
@@ -69,11 +79,16 @@ Its state lives in memory only.
 |---|---|
 | `getHealth`, `getNetwork`, `getVersionInfo`, `getLatestLedger` | The fork's own ledger, passphrase and version |
 | `getLedgerEntries` | Local writes first, then entries fetched from the forked network |
-| `simulateTransaction` | Contract invocations, `ExtendFootprintTtl` and `RestoreFootprint`, with `restorePreamble` |
+| `simulateTransaction` | Contract invocations, `ExtendFootprintTtl` and `RestoreFootprint`, with `restorePreamble` (below) |
 | `sendTransaction`, `getTransaction` | Applied to local state; a ledger closes with each transaction |
 
 `getEvents`, `getLedgers`, `getTransactions` and `getFeeStats` are not served: they answer
 "method not found" (code `-32601`).
+
+**Archived entries.** As on mainnet since protocol 23, simulating an invocation that reads an
+archived entry returns no `restorePreamble`: the entry is listed in `transactionData` and restored
+by the transaction itself. `restorePreamble` comes with an `ExtendFootprintTtl` simulation whose
+keys include an archived one, to restore before extending.
 
 - `--host`, `--port`: where it listens. The default host, `127.0.0.1`, accepts connections from
   this machine only.

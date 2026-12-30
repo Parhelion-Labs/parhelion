@@ -5,13 +5,13 @@
 #   - a native XLM transfer between two dev accounts succeeds and the balance shows it.
 #
 # STELLAR: the stellar binary (default stellar).
-# PARHELION_URL: the node (default http://127.0.0.1:8000).
+# PARHELION_URL: the node (default http://localhost:8000).
 # MAINNET_RPC_URL: where the expected values come from (default https://mainnet.sorobanrpc.com).
 # PARHELION_RESULTS: if set, a file the fork's results are appended to, for comparing runs.
 set -euo pipefail
 
 stellar=${STELLAR:-stellar}
-fork=${PARHELION_URL:-http://127.0.0.1:8000}
+fork=${PARHELION_URL:-http://localhost:8000}
 mainnet=${MAINNET_RPC_URL:-https://mainnet.sorobanrpc.com}
 mainnet_passphrase="Public Global Stellar Network ; September 2015"
 

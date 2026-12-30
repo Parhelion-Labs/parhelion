@@ -14,8 +14,9 @@ unmodified.
   testnet. It answers `getHealth`, `getNetwork`, `getVersionInfo`, `getLatestLedger`,
   `getLedgerEntries`, `simulateTransaction`, `sendTransaction` and `getTransaction`, and prints
   one line per call.
-- `simulateTransaction` for contract invocations, `ExtendFootprintTtl` and `RestoreFootprint`,
-  with `restorePreamble` when an entry the call needs is archived.
+- `simulateTransaction` for contract invocations, `ExtendFootprintTtl` and `RestoreFootprint`.
+  As on mainnet, an invocation lists the archived entries it reads in `transactionData`, which
+  restores them, and an `ExtendFootprintTtl` of an archived key comes with `restorePreamble`.
 - `sendTransaction` checks a transaction's signatures, sequence number, fee and resources, then
   applies it to local state and records it. `getTransaction` returns `SUCCESS` or `FAILED` with
   the result and meta XDR.
@@ -30,9 +31,11 @@ unmodified.
   [`docs/rpc-transcript.md`](docs/rpc-transcript.md): each read method's answer next to mainnet
   RPC's, with the reason for each field that differs.
 - Compatibility tests in CI: the released stellar CLI 30.1.0 and `@stellar/stellar-sdk` 17.5.0,
-  unmodified, read mainnet contracts and send a transfer through `parhelion start`.
+  unmodified, read mainnet contracts and send a transfer through `parhelion start` at
+  `http://localhost:8000`.
 - `tests/integration/pinned-repeat.sh` runs both compatibility tests twice at one pinned ledger.
 - `cargo run --release -p parhelion-engine --example cold_start` measures first simulations.
+- Prebuilt binaries for Linux (x86_64, arm64) and macOS (Apple silicon, Intel) on each release.
 
 ### Changed
 
