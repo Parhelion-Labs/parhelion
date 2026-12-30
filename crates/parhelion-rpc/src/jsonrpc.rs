@@ -14,6 +14,9 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 /// Internal JSON-RPC error.
 pub const INTERNAL_ERROR: i64 = -32603;
+/// The fork's own RPC provider failed: limited requests, timed out, could not be reached. In the
+/// range JSON-RPC leaves to implementations for server errors.
+pub const PROVIDER_ERROR: i64 = -32000;
 
 /// The `error` member of a response.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -55,6 +58,12 @@ impl RpcError {
 
     pub fn invalid_params(message: impl Into<String>) -> Self {
         Self::new(INVALID_PARAMS, message)
+    }
+
+    /// `message` is the provider failure as [`parhelion_state::rpc::Error::provider_message`]
+    /// words it, the same line the CLI prints.
+    pub fn provider(message: String) -> Self {
+        Self::new(PROVIDER_ERROR, message)
     }
 
     pub fn internal(message: impl std::fmt::Display) -> Self {

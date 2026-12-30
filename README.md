@@ -48,8 +48,8 @@ method, the status its result reports, and the time it took. Its state lives in 
   call for the entries already on disk.
 - `--block-time 5s`: also close a ledger at that interval. By default a ledger closes only when a
   transaction is applied, so tests see the same ledgers on every run.
-- `--rpc-url`: the RPC provider of the forked network. If it is unreachable or limits requests,
-  the node says so at startup.
+- `--rpc-url`: the RPC provider of the forked network. Without it, `PARHELION_MAINNET_RPC_URL`
+  (`PARHELION_TESTNET_RPC_URL` for `--fork testnet`) is used if set, else the public provider.
 - `--verbose`: also print every ledger key fetched from the forked network.
 
 **Dev accounts.** Ten accounts holding 10,000 XLM each exist on the fork from the start, because
@@ -60,9 +60,30 @@ in tests. Anyone can derive them: never send real funds to them.
 **Network passphrase.** The fork has a passphrase of its own, so nothing signed for it is valid on
 mainnet. Contract addresses do not change: they are fetched from mainnet as they are. Derive a
 Stellar Asset Contract address with mainnet's passphrase, not the fork's (in the JavaScript SDK,
-`Asset.native().contractId(Networks.PUBLIC)`). `--passphrase mainnet` makes the fork use mainnet's
-passphrase for teams that need it; it prints a warning, because every transaction signed for the
-fork is then valid on mainnet too.
+`Asset.native().contractId(Networks.PUBLIC)`). A contract that derives an address itself sees the
+fork's passphrase, though: the Soroswap router computes a pair's address from its factory, gets
+one that does not exist on the fork, and fails. `--passphrase mainnet` makes the fork use
+mainnet's passphrase for teams that need it; it prints a warning, because every transaction
+signed for the fork is then valid on mainnet too.
+
+**When the RPC provider fails.** If the provider limits requests (HTTP 429), times out, cannot be
+reached or answers with an HTTP error, the node says so in one line that names the provider and
+how to switch to another. At startup it is printed; while serving, the call that needed the
+provider gets it as a JSON-RPC error with code `-32000` and the same message, for example:
+
+```text
+the RPC provider https://mainnet.sorobanrpc.com is limiting requests (HTTP 429). Wait and retry, or use another provider: pass --rpc-url <URL> or set PARHELION_MAINNET_RPC_URL
+```
+
+**Cold start.** With nothing cached, the host asks for ledger entries one at a time as a call
+reads them, so a first simulation costs one round trip to the provider per key (a contract
+instance and its code count as two). A transaction that already carries its footprint, as at
+`sendTransaction`, has every key fetched in one call first. To measure both on a few mainnet
+contracts:
+
+```sh
+cargo run --release -p parhelion-engine --example cold_start
+```
 
 ## `parhelion simulate`
 

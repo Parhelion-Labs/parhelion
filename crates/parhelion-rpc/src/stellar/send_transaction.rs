@@ -56,7 +56,9 @@ pub(super) fn handle(node: &mut Node, params: Option<Value>) -> Result<Value, Rp
             ..RpcError::invalid_params("invalid_xdr")
         })?;
     let fork = &node.fork;
-    let hash = fork.transaction_hash(&envelope).map_err(engine_error)?;
+    let hash = fork
+        .transaction_hash(&envelope)
+        .map_err(|error| engine_error(fork, error))?;
     let received = fork.clock.now();
     let respond = |status, error_result_xdr| {
         to_result(Response {
@@ -71,7 +73,10 @@ pub(super) fn handle(node: &mut Node, params: Option<Value>) -> Result<Value, Rp
     if node.receipts.contains_key(&hash) {
         return respond(Status::Duplicate, None);
     }
-    match fork.submit(&envelope).map_err(engine_error)? {
+    match fork
+        .submit(&envelope)
+        .map_err(|error| engine_error(fork, error))?
+    {
         Outcome::Rejected(result) => {
             let result = result
                 .to_xdr_base64(Limits::none())

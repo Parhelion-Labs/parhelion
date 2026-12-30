@@ -1685,6 +1685,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "wiremock",
 ]
 
 [[package]]
@@ -1734,6 +1735,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tower-http",
+ "wiremock",
 ]
 
 [[package]]

@@ -12,6 +12,7 @@ mod send_transaction;
 mod simulate_transaction;
 
 use parhelion_engine::xdr::{Limits, ReadXdr};
+use parhelion_engine::Fork;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -65,9 +66,12 @@ fn check_xdr_format(format: Option<&str>) -> Result<(), RpcError> {
     }
 }
 
-/// What the fork cannot run, such as a classic operation, is the caller's to change; anything
-/// else is the fork's fault.
-fn engine_error(error: parhelion_engine::Error) -> RpcError {
+/// What the fork cannot run, such as a classic operation, is the caller's to change; a failing
+/// RPC provider is named as such; anything else is the fork's fault.
+fn engine_error(fork: &Fork, error: parhelion_engine::Error) -> RpcError {
+    if let Some(message) = fork.provider_message(&error) {
+        return RpcError::provider(message);
+    }
     match error {
         parhelion_engine::Error::Unsupported(message) => RpcError::invalid_params(message),
         other => RpcError::internal(other),

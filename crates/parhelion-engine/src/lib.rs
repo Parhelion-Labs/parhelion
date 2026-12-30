@@ -14,7 +14,8 @@ pub use clock::{ClockError, Ledger, LedgerClock};
 pub use dev_accounts::{dev_accounts, DevAccount, DEV_ACCOUNT_BALANCE, DEV_ACCOUNT_COUNT};
 pub use execute::{EntryChange, Execution, Failure};
 pub use fork::{
-    fork_passphrase, Fork, ForkOptions, ForkPoint, MAINNET_PASSPHRASE, TESTNET_PASSPHRASE,
+    fork_passphrase, rpc_url_variable, Fork, ForkOptions, ForkPoint, MAINNET_PASSPHRASE,
+    TESTNET_PASSPHRASE,
 };
 pub use parhelion_state::xdr;
 pub use simulate::{invoke_contract, AuthMode, ExtendTtlSimulation, SimulateOptions, Simulation};

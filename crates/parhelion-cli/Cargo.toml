@@ -22,6 +22,7 @@ tokio = { workspace = true }
 reqwest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+wiremock = { workspace = true }
 # Installs the git hooks in .cargo-husky/hooks/ into .git/hooks on the first `cargo test`.
 cargo-husky = { version = "1", default-features = false, features = ["user-hooks"] }
 

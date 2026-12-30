@@ -47,6 +47,18 @@ pub fn fork_passphrase(remote: &str) -> String {
     format!("Parhelion Fork Network ; {network}")
 }
 
+/// The environment variable that names another RPC provider for a fork signing with
+/// `passphrase`: the network's own or the fork's own for it. `None` for other networks.
+pub fn rpc_url_variable(passphrase: &str) -> Option<&'static str> {
+    [
+        (MAINNET_PASSPHRASE, "PARHELION_MAINNET_RPC_URL"),
+        (TESTNET_PASSPHRASE, "PARHELION_TESTNET_RPC_URL"),
+    ]
+    .into_iter()
+    .find(|(network, _)| passphrase == *network || passphrase == fork_passphrase(network))
+    .map(|(_, variable)| variable)
+}
+
 #[derive(Debug, Clone)]
 pub struct ForkOptions {
     pub rpc_url: String,
@@ -152,6 +164,13 @@ impl Fork {
 
     /// What the host runs with: the network's settings at the clock's current ledger. Its
     /// `network_id` is the hash of [`passphrase`](Self::passphrase).
+    /// When the RPC provider is to blame for `error`, what to tell the user.
+    pub fn provider_message(&self, error: &Error) -> Option<String> {
+        error
+            .remote()?
+            .provider_message(rpc_url_variable(&self.passphrase))
+    }
+
     pub fn ledger_info(&self) -> LedgerInfo {
         let now = self.clock.now();
         LedgerInfo {
@@ -219,8 +238,8 @@ impl LedgerHeader {
     const FILE: &'static str = "ledger.json";
 
     async fn fetch(client: &RpcClient) -> Result<Self> {
-        let latest = client.get_latest_ledger().await?;
-        let network = client.get_network().await?;
+        // Independent, so one round trip instead of two.
+        let (latest, network) = tokio::try_join!(client.get_latest_ledger(), client.get_network())?;
         Ok(Self {
             sequence: latest.sequence,
             close_time: latest.close_time,
@@ -256,6 +275,18 @@ mod tests {
 
     use super::*;
     use crate::test_fork;
+
+    #[test]
+    fn names_the_provider_variable_of_mainnet_and_testnet_forks() {
+        for (remote, variable) in [
+            (MAINNET_PASSPHRASE, "PARHELION_MAINNET_RPC_URL"),
+            (TESTNET_PASSPHRASE, "PARHELION_TESTNET_RPC_URL"),
+        ] {
+            assert_eq!(rpc_url_variable(remote), Some(variable));
+            assert_eq!(rpc_url_variable(&fork_passphrase(remote)), Some(variable));
+        }
+        assert_eq!(rpc_url_variable("Standalone Network ; February 2017"), None);
+    }
 
     #[test]
     fn a_reported_remote_reports_each_call_before_making_it() {
