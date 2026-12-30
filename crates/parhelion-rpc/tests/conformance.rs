@@ -177,6 +177,10 @@ async fn get_version_info(url: &str) {
             ("buildTimestamp", Type::String, REQUIRED),
             ("captiveCoreVersion", Type::String, REQUIRED),
             ("protocolVersion", Type::Integer, REQUIRED),
+            // Added by Stellar RPC 30.1 and not yet in the reference.
+            ("methods", Type::Array, OPTIONAL),
+            ("limits", Type::Object, OPTIONAL),
+            ("retention", Type::Object, OPTIONAL),
         ],
     );
     positional_params_are_refused(url, "getVersionInfo").await;

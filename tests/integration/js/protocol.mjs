@@ -2,13 +2,13 @@
 // fork and on mainnet RPC. Each return value must be the same on both. The reads are ones that
 // rarely change, so mainnet moving on between the two calls does not make them differ.
 //
-// PARHELION_URL: the node (default http://127.0.0.1:8000).
+// PARHELION_URL: the node (default http://localhost:8000).
 // MAINNET_RPC_URL: where the expected values come from (default https://mainnet.sorobanrpc.com).
 // PARHELION_RESULTS: if set, a file the fork's results are appended to, for comparing runs.
 import { Account, BASE_FEE, Contract, TransactionBuilder, rpc, scValToNative } from "@stellar/stellar-sdk";
 import { record } from "./results.mjs";
 
-const forkUrl = process.env.PARHELION_URL ?? "http://127.0.0.1:8000";
+const forkUrl = process.env.PARHELION_URL ?? "http://localhost:8000";
 const mainnetUrl = process.env.MAINNET_RPC_URL ?? "https://mainnet.sorobanrpc.com";
 const fork = new rpc.Server(forkUrl, { allowHttp: forkUrl.startsWith("http://") });
 const mainnet = new rpc.Server(mainnetUrl, { allowHttp: mainnetUrl.startsWith("http://") });

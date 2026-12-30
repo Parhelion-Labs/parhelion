@@ -12,7 +12,8 @@ test_script=$1
 shift
 parhelion=${PARHELION:-target/debug/parhelion}
 port=${PARHELION_PORT:-8000}
-export PARHELION_URL="http://127.0.0.1:$port"
+# localhost, as a developer would type it, not the address the node prints.
+export PARHELION_URL="http://localhost:$port"
 
 log=$(mktemp)
 "$parhelion" start --port "$port" "$@" >"$log" 2>&1 &
@@ -45,6 +46,7 @@ healthy || { cat "$log"; echo "parhelion never answered getHealth" >&2; exit 1; 
 
 # Only what the test calls: the node logs one line per call, named by its method.
 before=$(wc -l <"$log")
+echo "Parhelion at $PARHELION_URL"
 if ! "$test_script"; then
   echo "--- parhelion output" >&2
   cat "$log" >&2

@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "parhelion-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cargo-husky",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "parhelion-differential"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "parhelion-engine",
@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "parhelion-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ed25519-dalek",
@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "parhelion-rpc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "parhelion-state"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "reqwest",
  "serde",

@@ -2,7 +2,7 @@
 // mainnet: simulate, assemble, sign, send, poll getTransaction until SUCCESS, then read the
 // balances back. Nothing in it is specific to Parhelion but the URL.
 //
-// PARHELION_URL: the node (default http://127.0.0.1:8000).
+// PARHELION_URL: the node (default http://localhost:8000).
 // PARHELION_RESULTS: if set, a file the results are appended to, for comparing runs.
 import {
   Account,
@@ -17,7 +17,7 @@ import {
 } from "@stellar/stellar-sdk";
 import { record } from "./results.mjs";
 
-const url = process.env.PARHELION_URL ?? "http://127.0.0.1:8000";
+const url = process.env.PARHELION_URL ?? "http://localhost:8000";
 const server = new rpc.Server(url, { allowHttp: url.startsWith("http://") });
 
 // The native XLM Stellar Asset Contract on mainnet.
